@@ -58,9 +58,15 @@ This document is the source of truth for any agent/human resuming work. Update t
 - [x] Task 7: listing + detail Templ pages with HTMX search fragment + tests
 - [x] Task 8: download endpoint with counter and headers + tests
 - [x] Task 9: admin UI polish (Alpine progress/toast fragment, delete version) + tests
-- [ ] Task 10: server provisioning + nginx vhost + certbot + TLS live at store.kaliya.tech (status: dirs/env/unit/nginx HTTP vhost staged on server; certbot pending DNS)
-- [x] Task 11: GitHub Actions ci.yml + deploy.yml written and green (deploy self-skips until SSH secrets are set)
-- [ ] Task 12: seed/README done (README expanded); final live walkthrough after deploy (upload real APK, search, download, prune on 4th upload)
+- [ ] Task 10: server provisioning done (dirs/env/systemd unit/nginx HTTP vhost active and enabled); remaining: first automated deploy after secrets, DNS correction and certbot TLS (store.kaliya.tech currently resolves to Cloudflare 104.21.36.10 while this host's IP is 129.154.250.31)
+- [x] Task 11: GitHub Actions ci.yml + deploy.yml green on main (build, vet, full test suite, linux/amd64 binary; deploy self-skips with a note until SSH secrets exist)
+- [ ] Task 12: README/SPEC complete; final live walkthrough after first automated deploy (upload real APK, search, download counter increments, prune on 4th upload)
+
+## Post-green handoff steps (for the owner)
+
+1. Repository secrets (Settings > Secrets and variables > Actions): SSH_PRIVATE_KEY = contents of server file /home/ubuntu/.ssh/github_actions_ed25519 (deploy-only key, already authorized for ubuntu); SSH_HOST = 129.154.250.31 (or the host's DNS name); SSH_USER = ubuntu. Any later push to main then builds, rsyncs to /srv/kaliya-store/bin/kaliya-store, installs the unit, restarts it, and curls the health check itself.
+2. DNS: point store.kaliya.tech at 129.154.250.31 (currently behind Cloudflare 104.21.36.10). Either set a grey-cloud A record to this IP, or keep Cloudflare proxying but ensure origin traffic reaches this host; then run `sudo certbot --nginx -d store.kaliya.tech` to add TLS (expected TLS block documented in deploy/nginx-store.kaliya.tech.conf).
+3. Admin login uses the initial ADMIN_PASSWORD written into /srv/kaliya-store/env (see deployment summary in chat). Rotate it: `/srv/kaliya-store/bin/kaliya-store hashpass 'newpw'`, put the hash in env as ADMIN_PASSWORD_HASH, drop ADMIN_PASSWORD, restart the service.
 
 ## Server/ops state and remaining actions
 
