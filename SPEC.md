@@ -59,7 +59,7 @@ This document is the source of truth for any agent/human resuming work. Update t
 - [x] Task 8: download endpoint with counter and headers + tests
 - [x] Task 9: admin UI polish (Alpine progress/toast fragment, delete version) + tests
 - [ ] Task 10: server provisioning + nginx vhost + certbot + TLS live at store.kaliya.tech (status: dirs/env/unit/nginx HTTP vhost staged on server; certbot pending DNS)
-- [x] Task 11: GitHub Actions ci.yml + deploy.yml written; end-to-end deploy verification pending first CI run
+- [x] Task 11: GitHub Actions ci.yml + deploy.yml written and green (deploy self-skips until SSH secrets are set)
 - [ ] Task 12: seed/README done (README expanded); final live walkthrough after deploy (upload real APK, search, download, prune on 4th upload)
 
 ## Server/ops state and remaining actions
