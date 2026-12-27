@@ -16,7 +16,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	appstore "github.com/sumeetpatelyt/app-store"
 	"github.com/sumeetpatelyt/app-store/internal/apkparse"
 	"github.com/sumeetpatelyt/app-store/internal/auth"
