@@ -1,0 +1,357 @@
+// Package store implements the SQLite persistence layer for Kaliya Store.
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+// ErrNotFound is returned when a requested row does not exist.
+var ErrNotFound = errors.New("store: not found")
+
+// App is a single APK package listing.
+type App struct {
+	ID                int64
+	PackageName       string
+	Label             string
+	IconPath          string // relative path under the APK storage root
+	Description       string
+	CreatedAt         time.Time
+	LatestVersionName string
+	LatestVersionCode int64
+	TotalDownloads    int64
+}
+
+// Version is one stored APK build of an app.
+type Version struct {
+	ID          int64
+	AppID       int64
+	VersionName string
+	VersionCode int64
+	SizeBytes   int64
+	FilePath    string // relative path under the APK storage root
+	SHA256      string
+	UploadedAt  time.Time
+	Downloads   int64
+}
+
+// VersionDetail is a Version joined with its parent app label/package.
+type VersionDetail struct {
+	Version
+	AppLabel   string
+	AppPackage string
+}
+
+// Pruned describes a version row removed by retention pruning.
+type Pruned struct {
+	ID       int64
+	FilePath string
+}
+
+// Store wraps the SQLite database.
+type Store struct {
+	db *sql.DB
+}
+
+const schema = `
+CREATE TABLE IF NOT EXISTS apps (
+	id           INTEGER PRIMARY KEY AUTOINCREMENT,
+	package_name TEXT NOT NULL UNIQUE,
+	label        TEXT NOT NULL DEFAULT '',
+	icon_path    TEXT NOT NULL DEFAULT '',
+	description  TEXT NOT NULL DEFAULT '',
+	created_at   TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS versions (
+	id           INTEGER PRIMARY KEY AUTOINCREMENT,
+	app_id       INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
+	version_name TEXT NOT NULL DEFAULT '',
+	version_code INTEGER NOT NULL,
+	size_bytes   INTEGER NOT NULL DEFAULT 0,
+	file_path    TEXT NOT NULL,
+	sha256       TEXT NOT NULL DEFAULT '',
+	downloads    INTEGER NOT NULL DEFAULT 0,
+	uploaded_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+	UNIQUE(app_id, version_code)
+);
+CREATE INDEX IF NOT EXISTS idx_versions_app ON versions(app_id);
+`
+
+// Open opens (creating if needed) the SQLite database at path and applies migrations.
+func Open(path string) (*Store, error) {
+	if dir := filepath.Dir(path); dir != "" && dir != "." {
+		if err := ensureDir(dir); err != nil {
+			return nil, err
+		}
+	}
+	dsn := path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	// A single writer connection avoids SQLITE_BUSY on this small workload.
+	db.SetMaxOpenConns(1)
+	if err := db.Ping(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if _, err := db.Exec(schema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("store: migrate: %w", err)
+	}
+	return &Store{db: db}, nil
+}
+
+// Close closes the database.
+func (s *Store) Close() error { return s.db.Close() }
+
+func ensureDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("store: create %s: %w", dir, err)
+	}
+	return nil
+}
+
+// UpsertApp inserts an app row keyed by package name, or updates label/icon/
+// description fields when non-empty values are supplied. It returns the row id.
+func (s *Store) UpsertApp(ctx context.Context, a App) (int64, error) {
+	const q = `
+INSERT INTO apps (package_name, label, icon_path, description)
+VALUES (?, ?, ?, ?)
+ON CONFLICT(package_name) DO UPDATE SET
+	label = CASE WHEN excluded.label <> '' THEN excluded.label ELSE apps.label END,
+	icon_path = CASE WHEN excluded.icon_path <> '' THEN excluded.icon_path ELSE apps.icon_path END,
+	description = CASE WHEN excluded.description <> '' THEN excluded.description ELSE apps.description END
+RETURNING id`
+	var id int64
+	err := s.db.QueryRowContext(ctx, q, a.PackageName, a.Label, a.IconPath, a.Description).Scan(&id)
+	return id, err
+}
+
+// AddVersion inserts (or replaces, on duplicate version_code) a version row.
+func (s *Store) AddVersion(ctx context.Context, v Version) (int64, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	var id int64
+	err = tx.QueryRowContext(ctx,
+		`SELECT id FROM versions WHERE app_id = ? AND version_code = ?`, v.AppID, v.VersionCode).Scan(&id)
+	switch {
+	case err == nil:
+		_, err = tx.ExecContext(ctx, `
+UPDATE versions SET version_name = ?, size_bytes = ?, file_path = ?, sha256 = ?, uploaded_at = CURRENT_TIMESTAMP
+WHERE id = ?`, v.VersionName, v.SizeBytes, v.FilePath, v.SHA256, id)
+		if err != nil {
+			return 0, err
+		}
+	case errors.Is(err, sql.ErrNoRows):
+		res, err := tx.ExecContext(ctx, `
+INSERT INTO versions (app_id, version_name, version_code, size_bytes, file_path, sha256)
+VALUES (?, ?, ?, ?, ?, ?)`,
+			v.AppID, v.VersionName, v.VersionCode, v.SizeBytes, v.FilePath, v.SHA256)
+		if err != nil {
+			return 0, err
+		}
+		id, err = res.LastInsertId()
+		if err != nil {
+			return 0, err
+		}
+	default:
+		return 0, err
+	}
+	return id, tx.Commit()
+}
+
+const appSelect = `
+SELECT a.id, a.package_name, a.label, a.icon_path, a.description, a.created_at,
+	COALESCE((SELECT v.version_name FROM versions v WHERE v.app_id = a.id ORDER BY v.version_code DESC, v.id DESC LIMIT 1), '') AS latest_version_name,
+	COALESCE((SELECT v.version_code FROM versions v WHERE v.app_id = a.id ORDER BY v.version_code DESC, v.id DESC LIMIT 1), 0) AS latest_version_code,
+	COALESCE((SELECT SUM(v.downloads) FROM versions v WHERE v.app_id = a.id), 0) AS total_downloads
+FROM apps a `
+
+func scanApp(row interface{ Scan(...any) error }) (App, error) {
+	var a App
+	var created string
+	err := row.Scan(&a.ID, &a.PackageName, &a.Label, &a.IconPath, &a.Description, &created,
+		&a.LatestVersionName, &a.LatestVersionCode, &a.TotalDownloads)
+	if err != nil {
+		return a, err
+	}
+	a.CreatedAt, _ = time.Parse("2006-01-02 15:04:05", strings.TrimSpace(created))
+	return a, nil
+}
+
+// ListApps returns apps newest first; when q is non-empty it filters by label
+// or package name substring (case-insensitive LIKE with escaping).
+func (s *Store) ListApps(ctx context.Context, q string) ([]App, error) {
+	query := appSelect
+	var args []any
+	if q != "" {
+		esc := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+		pattern := "%" + esc.Replace(q) + "%"
+		query += ` WHERE (a.label LIKE ? ESCAPE '\' OR a.package_name LIKE ? ESCAPE '\')`
+		args = append(args, pattern, pattern)
+	}
+	query += " ORDER BY a.created_at DESC, a.id DESC"
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []App
+	for rows.Next() {
+		a, err := scanApp(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// GetApp returns one app by package name.
+func (s *Store) GetApp(ctx context.Context, pkg string) (App, error) {
+	row := s.db.QueryRowContext(ctx, appSelect+" WHERE a.package_name = ?", pkg)
+	a, err := scanApp(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return a, ErrNotFound
+	}
+	return a, err
+}
+
+// ListVersions returns an app's versions newest first.
+func (s *Store) ListVersions(ctx context.Context, appID int64) ([]Version, error) {
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id, app_id, version_name, version_code, size_bytes, file_path, sha256, uploaded_at, downloads
+FROM versions WHERE app_id = ? ORDER BY version_code DESC, id DESC`, appID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Version
+	for rows.Next() {
+		var v Version
+		var uploaded string
+		if err := rows.Scan(&v.ID, &v.AppID, &v.VersionName, &v.VersionCode, &v.SizeBytes,
+			&v.FilePath, &v.SHA256, &uploaded, &v.Downloads); err != nil {
+			return nil, err
+		}
+		v.UploadedAt, _ = time.Parse("2006-01-02 15:04:05", strings.TrimSpace(uploaded))
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+// PruneVersions keeps the newest `keep` versions of an app (by version_code,
+// tie-broken by row id) and deletes the rest, returning the removed rows so
+// callers can delete their APK files after commit.
+func (s *Store) PruneVersions(ctx context.Context, appID int64, keep int) ([]Pruned, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	rows, err := tx.QueryContext(ctx, `
+SELECT id, file_path FROM versions WHERE app_id = ? ORDER BY version_code DESC, id DESC`, appID)
+	if err != nil {
+		return nil, err
+	}
+	var pruned []Pruned
+	var doomed []int64
+	for rows.Next() {
+		var p Pruned
+		if err := rows.Scan(&p.ID, &p.FilePath); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if len(doomed) < keep {
+			continue
+		}
+		doomed = append(doomed, p.ID)
+		pruned = append(pruned, p)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+
+	for _, id := range doomed {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM versions WHERE id = ?`, id); err != nil {
+			return nil, err
+		}
+	}
+	return pruned, tx.Commit()
+}
+
+// IncrementDownload atomically bumps the download counter for a version.
+func (s *Store) IncrementDownload(ctx context.Context, versionID int64) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE versions SET downloads = downloads + 1 WHERE id = ?`, versionID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+const versionJoin = `
+SELECT v.id, v.app_id, v.version_name, v.version_code, v.size_bytes, v.file_path, v.sha256, v.uploaded_at, v.downloads,
+       a.label, a.package_name
+FROM versions v JOIN apps a ON a.id = v.app_id `
+
+// GetVersion returns a version with its app label/package.
+func (s *Store) GetVersion(ctx context.Context, id int64) (VersionDetail, error) {
+	var vd VersionDetail
+	var uploaded string
+	err := s.db.QueryRowContext(ctx, versionJoin+" WHERE v.id = ?", id).Scan(
+		&vd.ID, &vd.AppID, &vd.VersionName, &vd.VersionCode, &vd.SizeBytes,
+		&vd.FilePath, &vd.SHA256, &uploaded, &vd.Downloads, &vd.AppLabel, &vd.AppPackage)
+	if errors.Is(err, sql.ErrNoRows) {
+		return vd, ErrNotFound
+	}
+	if err != nil {
+		return vd, err
+	}
+	vd.UploadedAt, _ = time.Parse("2006-01-02 15:04:05", strings.TrimSpace(uploaded))
+	return vd, nil
+}
+
+// DeleteVersion removes a version row and returns it so the caller deletes the file.
+func (s *Store) DeleteVersion(ctx context.Context, id int64) (Version, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Version{}, err
+	}
+	defer tx.Rollback()
+
+	var v Version
+	var uploaded string
+	err = tx.QueryRowContext(ctx, `
+SELECT id, app_id, version_name, version_code, size_bytes, file_path, sha256, uploaded_at, downloads
+FROM versions WHERE id = ?`, id).Scan(&v.ID, &v.AppID, &v.VersionName, &v.VersionCode, &v.SizeBytes,
+		&v.FilePath, &v.SHA256, &uploaded, &v.Downloads)
+	if errors.Is(err, sql.ErrNoRows) {
+		return v, ErrNotFound
+	}
+	if err != nil {
+		return v, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM versions WHERE id = ?`, id); err != nil {
+		return v, err
+	}
+	return v, tx.Commit()
+}

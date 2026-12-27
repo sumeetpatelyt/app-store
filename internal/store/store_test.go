@@ -1,0 +1,143 @@
+package store
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func openTemp(t *testing.T) *Store {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "test.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func TestUpsertAndSearch(t *testing.T) {
+	s := openTemp(t)
+	ctx := t.Context()
+
+	id, err := s.UpsertApp(ctx, App{PackageName: "com.example.alpha", Label: "Alpha", Description: "first"})
+	if err != nil || id == 0 {
+		t.Fatalf("upsert: id=%d err=%v", id, err)
+	}
+	if _, err := s.UpsertApp(ctx, App{PackageName: "com.example.beta", Label: "Beta"}); err != nil {
+		t.Fatalf("upsert beta: %v", err)
+	}
+	// Re-upsert alpha with empty description must preserve the stored one.
+	id2, err := s.UpsertApp(ctx, App{PackageName: "com.example.alpha", Label: "Alpha2"})
+	if err != nil || id2 != id {
+		t.Fatalf("re-upsert: id=%d id2=%d err=%v", id, id2, err)
+	}
+
+	apps, err := s.ListApps(ctx, "")
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if len(apps) != 2 {
+		t.Fatalf("want 2 apps, got %d", len(apps))
+	}
+	apps, err = s.ListApps(ctx, "lph")
+	if err != nil || len(apps) != 1 || apps[0].PackageName != "com.example.alpha" {
+		t.Fatalf("search label: apps=%+v err=%v", apps, err)
+	}
+	apps, err = s.ListApps(ctx, "example.beta")
+	if err != nil || len(apps) != 1 {
+		t.Fatalf("search package: apps=%+v err=%v", apps, err)
+	}
+	got, err := s.GetApp(ctx, "com.example.alpha")
+	if err != nil || got.Description != "first" || got.Label != "Alpha2" {
+		t.Fatalf("getapp: got=%+v err=%v", got, err)
+	}
+	if _, err := s.GetApp(ctx, "missing"); err != ErrNotFound {
+		t.Fatalf("want ErrNotFound, got %v", err)
+	}
+}
+
+func TestVersionPruneKeepsThree(t *testing.T) {
+	s := openTemp(t)
+	ctx := t.Context()
+
+	id, _ := s.UpsertApp(ctx, App{PackageName: "com.example.pruneme", Label: "PruneMe"})
+	for code := int64(1); code <= 3; code++ {
+		if _, err := s.AddVersion(ctx, Version{AppID: id, VersionCode: code,
+			VersionName: "1.0", FilePath: filepath.Join("com.example.pruneme", "x.apk")}); err != nil {
+			t.Fatalf("add %d: %v", code, err)
+		}
+	}
+	pruned, err := s.PruneVersions(ctx, id, 3)
+	if err != nil || len(pruned) != 0 {
+		t.Fatalf("prune with 3 kept should remove nothing: pruned=%+v err=%v", pruned, err)
+	}
+
+	// Fourth (newest) upload: the oldest must be pruned.
+	if _, err := s.AddVersion(ctx, Version{AppID: id, VersionCode: 4,
+		VersionName: "1.3", FilePath: filepath.Join("com.example.pruneme", "4.apk")}); err != nil {
+		t.Fatalf("add 4: %v", err)
+	}
+	pruned, err = s.PruneVersions(ctx, id, 3)
+	if err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+	if len(pruned) != 1 || pruned[0].ID == 0 {
+		t.Fatalf("want exactly one pruned row, got %+v", pruned)
+	}
+
+	vs, err := s.ListVersions(ctx, id)
+	if err != nil {
+		t.Fatalf("list versions: %v", err)
+	}
+	if len(vs) != 3 {
+		t.Fatalf("want 3 versions after prune, got %d", len(vs))
+	}
+	wantCodes := []int64{4, 3, 2}
+	for i, want := range wantCodes {
+		if vs[i].VersionCode != want {
+			t.Fatalf("version %d: want code %d, got %d", i, want, vs[i].VersionCode)
+		}
+	}
+	// Dedup: re-adding code 4 updates rather than inserts.
+	if _, err := s.AddVersion(ctx, Version{AppID: id, VersionCode: 4,
+		VersionName: "1.3-fixed", FilePath: "fixed.apk"}); err != nil {
+		t.Fatalf("dedup insert: %v", err)
+	}
+	vs, _ = s.ListVersions(ctx, id)
+	if len(vs) != 3 || vs[0].VersionName != "1.3-fixed" || vs[0].FilePath != "fixed.apk" {
+		t.Fatalf("dedup result: %+v", vs)
+	}
+}
+
+func TestDownloadCounterAndVersionGet(t *testing.T) {
+	s := openTemp(t)
+	ctx := t.Context()
+	id, _ := s.UpsertApp(ctx, App{PackageName: "com.example.dl", Label: "DL"})
+	vid, err := s.AddVersion(ctx, Version{AppID: id, VersionCode: 9, VersionName: "9.0", FilePath: "p/9.apk"})
+	if err != nil {
+		t.Fatalf("add: %v", err)
+	}
+	if err := s.IncrementDownload(ctx, vid); err != nil {
+		t.Fatalf("increment: %v", err)
+	}
+	vd, err := s.GetVersion(ctx, vid)
+	if err != nil || vd.Downloads != 1 || vd.AppLabel != "DL" || vd.AppPackage != "com.example.dl" {
+		t.Fatalf("getversion: vd=%+v err=%v", vd, err)
+	}
+	if err := s.IncrementDownload(ctx, 9999); err != ErrNotFound {
+		t.Fatalf("want ErrNotFound, got %v", err)
+	}
+	// Deleted file path survives DB deletion for cleanup by the handler.
+	if _, err := os.Stat(vd.FilePath); err == nil {
+		t.Fatal("filePath is expected to be a storage-relative path, not an existing file here")
+	}
+	removed, err := s.DeleteVersion(ctx, vid)
+	if err != nil || removed.ID != vid || removed.FilePath != "p/9.apk" {
+		t.Fatalf("deleteversion: removed=%+v err=%v", removed, err)
+	}
+	if _, err := s.GetVersion(ctx, vid); err != ErrNotFound {
+		t.Fatalf("want ErrNotFound after delete, got %v", err)
+	}
+}

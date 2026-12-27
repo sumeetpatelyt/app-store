@@ -1,0 +1,65 @@
+name: deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      BIN: bin/kaliya-store
+      REMOTE_DIR: /srv/kaliya-store
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+          cache: false
+      - name: Tidy modules and generate Templ code
+        run: |
+          go mod tidy
+          go install github.com/a-h/templ/cmd/templ@latest
+          templ generate
+      - name: Vet and test
+        run: |
+          go vet ./...
+          go test ./...
+      - name: Build linux/amd64 binary
+        run: |
+          mkdir -p bin
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o "${BIN}" ./cmd/server
+      - name: Configure SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "${SSH_PRIVATE_KEY}" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "${SSH_HOST}" >> ~/.ssh/known_hosts
+          printf 'Host deploy-target\n  HostName %s\n  User %s\n  IdentityFile ~/.ssh/deploy_key\n  IdentitiesOnly yes\n' \
+            "${SSH_HOST}" "${SSH_USER}" > ~/.ssh/config
+          chmod 600 ~/.ssh/config
+      - name: Stage artifacts on server
+        run: |
+          rsync -az --chmod=F644 "${BIN}" deploy-target:"${REMOTE_DIR}/kaliya-store.new"
+          rsync -az --chmod=F644 deploy/kaliya-store.service deploy-target:"${REMOTE_DIR}/kaliya-store.service"
+      - name: Activate release
+        run: |
+          ssh deploy-target "set -e
+            sudo cp ${REMOTE_DIR}/kaliya-store.service /etc/systemd/system/kaliya-store.service
+            sudo systemctl daemon-reload
+            sudo install -D -m 0755 -o ubuntu -g ubuntu ${REMOTE_DIR}/kaliya-store.new ${REMOTE_DIR}/bin/kaliya-store
+            rm -f ${REMOTE_DIR}/kaliya-store.new
+            sudo systemctl enable --now kaliya-store
+            sudo systemctl restart kaliya-store
+            sleep 2
+            curl -fsS http://127.0.0.1:8095/ -o /dev/null
+            systemctl is-active kaliya-store"

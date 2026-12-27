@@ -1,0 +1,35 @@
+package templates
+
+// Layout is the shared HTML shell. Content blocks passed by callers render
+// where { children... } appears.
+templ Layout(title string, isAdmin bool) {
+	<!DOCTYPE html>
+	<html lang="en">
+		<head>
+			<meta charset="utf-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1"/>
+			<title>{ title } · Kaliya Store</title>
+			<link rel="stylesheet" href="/static/app.css"/>
+			<script src="/static/htmx.min.js"></script>
+			<script defer src="/static/alpine.min.js"></script>
+		</head>
+		<body>
+			<header class="topbar">
+				<a class="brand" href="/">Kaliya Store</a>
+				<nav>
+					if isAdmin {
+						<a href="/admin">Upload</a>
+					} else {
+						<a href="/admin/login">Admin</a>
+					}
+				</nav>
+			</header>
+			<main>
+				{ children... }
+			</main>
+			<footer>
+				<p>Self-hosted APK store · each app keeps its 3 newest versions.</p>
+			</footer>
+		</body>
+	</html>
+}

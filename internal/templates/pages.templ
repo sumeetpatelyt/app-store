@@ -1,0 +1,149 @@
+package templates
+
+import (
+	"fmt"
+
+	"github.com/sumeetpatelyt/app-store/internal/store"
+)
+
+// Index is the public listing page; its search box drives the Grid fragment.
+templ Index(apps []store.App, query string, isAdmin bool) {
+	@Layout("Apps", isAdmin) {
+		<section class="searchbar">
+			<input
+				type="search"
+				name="q"
+				placeholder="Search apps…"
+				value={ query }
+				hx-get="/apps"
+				hx-trigger="input changed delay:300ms, search"
+				hx-target="#grid"
+				hx-swap="outerHTML"
+			/>
+		</section>
+		@Grid(apps)
+	}
+}
+
+// Grid renders the swap target fragment: #grid is replaced wholesale by
+// GET /apps?q=… responses so search updates without a full page load.
+templ Grid(apps []store.App) {
+	<div id="grid" class="grid">
+		if len(apps) == 0 {
+			<p class="empty">No apps found.</p>
+		} else {
+			for _, a := range apps {
+				<a class="card" href={ templ.SafeURL("/app/" + a.PackageName) }>
+					if a.IconPath != "" {
+						<img class="icon" src={ templ.SafeURL("/icon/" + a.PackageName) } alt=""/>
+					} else {
+						<div class="icon icon-blank"></div>
+					}
+					<div class="cardbody">
+						<h3>{ a.Label }</h3>
+						<p class="pkg">{ a.PackageName }</p>
+						if a.LatestVersionName != "" {
+							<p class="meta">{ a.LatestVersionName } · { fmt.Sprintf("%d downloads", a.TotalDownloads) }</p>
+						}
+					</div>
+				</a>
+			}
+		}
+	</div>
+}
+
+// Detail is one app's page: header plus newest-first version list.
+templ Detail(app store.App, versions []store.Version, isAdmin bool) {
+	@Layout(app.Label, isAdmin) {
+		<section class="apphead">
+			if app.IconPath != "" {
+				<img class="icon big" src={ templ.SafeURL("/icon/" + app.PackageName) } alt=""/>
+			} else {
+				<div class="icon icon-blank big"></div>
+			}
+			<div>
+				<h1>{ app.Label }</h1>
+				<p class="pkg">{ app.PackageName }</p>
+				if app.Description != "" {
+					<p class="desc">{ app.Description }</p>
+				}
+			</div>
+		</section>
+		<h2>Versions</h2>
+		<ul class="versions">
+			for _, v := range versions {
+				<li>
+					<span class="vname">{ v.VersionName } <small>(code { fmt.Sprintf("%d", v.VersionCode) })</small></span>
+					<span class="meta">{ fmt.Sprintf("%d downloads · %.1f MB", v.Downloads, float64(v.SizeBytes)/1024/1024) }</span>
+					<a class="btn" href={ templ.SafeURL(fmt.Sprintf("/download/%d", v.ID)) } download="download">Download</a>
+					if isAdmin {
+						<button
+							class="danger"
+							hx-delete={ templ.SafeURL(fmt.Sprintf("/admin/version/%d", v.ID)) }
+							hx-confirm="Delete this version and its APK file?"
+							hx-target="closest li"
+							hx-swap="delete"
+						>Delete</button>
+					}
+				</li>
+			}
+		</ul>
+	}
+}
+
+// Login is the admin sign-in form.
+templ Login(errorMsg string) {
+	@Layout("Sign in", false) {
+		<section class="loginbox">
+			<h1>Admin sign in</h1>
+			if errorMsg != "" {
+				<p class="error">{ errorMsg }</p>
+			}
+			<form method="post" action="/admin/login">
+				<input type="password" name="password" placeholder="Admin password" autofocus="autofocus"/>
+				<button type="submit">Sign in</button>
+			</form>
+		</section>
+	}
+}
+
+// Admin is the upload console. Alpine tracks HTMX request lifecycle for the
+// busy overlay; the HTMX response swaps into #upload-result.
+templ Admin() {
+	@Layout("Admin", true) {
+		<section x-data="{ busy: false }" x-on:htmx:before-request="busy = true" x-on:htmx:after-request="busy = false">
+			<h1>Upload APK</h1>
+			<form
+				class="uploadform"
+				hx-post="/admin/upload"
+				hx-encoding="multipart/form-data"
+				hx-target="#upload-result"
+			>
+				<label>
+					APK file
+					<input type="file" name="apk" accept=".apk" required="required"/>
+				</label>
+				<label>
+					Description (optional, kept across uploads)
+					<textarea name="description" rows="4"></textarea>
+				</label>
+				<button type="submit">Upload</button>
+			</form>
+			<div class="progress" x-show="busy">
+				<span>Uploading and parsing APK…</span>
+				<div class="bar"><div class="indeterminate"></div></div>
+			</div>
+			<div id="upload-result" aria-live="polite"></div>
+			<form method="post" action="/admin/logout">
+				<button type="submit" class="ghost">Sign out</button>
+			</form>
+		</section>
+	}
+}
+
+// UploadResult is the fragment returned after an upload attempt.
+templ UploadResult(label, versionName string) {
+	<div class="result ok">
+		Uploaded <strong>{ label }</strong> version <strong>{ versionName }</strong>.
+	</div>
+}

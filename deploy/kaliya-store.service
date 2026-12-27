@@ -1,0 +1,22 @@
+[Unit]
+Description=Kaliya Store (mini Play Store)
+After=network.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/srv/kaliya-store
+EnvironmentFile=/srv/kaliya-store/env
+ExecStart=/srv/kaliya-store/bin/kaliya-store serve
+Restart=always
+RestartSec=3
+
+# Basic hardening; APK storage lives under /srv/kaliya-store.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ReadWritePaths=/srv/kaliya-store
+
+[Install]
+WantedBy=multi-user.target

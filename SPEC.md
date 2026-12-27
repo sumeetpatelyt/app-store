@@ -7,84 +7,73 @@ This document is the source of truth for any agent/human resuming work. Update t
 ## Confirmed decisions
 
 - Stack: Go + Templ + HTMX + Alpine.js; SQLite via `modernc.org/sqlite` (no CGO); Git; GitHub Actions.
-- Server: this Ubuntu x86_64 host. nginx/1.24.0 active, certbot installed, existing vhosts: default, dns.kaliya.one, kaliya.in, sea.kaliya.one. TLS certs live in /etc/letsencrypt/live/.
-- App listens on 127.0.0.1:8095 (port verified free; 8090 already used by sea.kaliya.one).
-- Repo: local /home/ubuntu/kaliya-store, remote git@github.com:sumeetpatelyt/app-store.git, branch main. SSH key ~/.ssh/github_ed25519 already authenticates as sumeetpatelyt.
-- Go toolchain: /usr/local/go (go1.27.5), installed because the server previously had no Go. Only the Actions runner needs Go for production builds; server-side Go is for local dev/tests.
-- Admin auth: bcrypt hash in env ADMIN_PASSWORD_HASH; HMAC-signed session cookie (SESSION_SECRET); middleware guards /admin/*. No user table.
-- Uploads: parse APK automatically with github.com/shogo82148/androidbinary: package name, label, versionName, versionCode, icon (saved as PNG).
-- Version retention: max 3 versions per app package; a 4th upload prunes the oldest version row and deletes its APK file.
-- APK storage: filesystem only (APK_DIR), default ./data/apks locally, /srv/kaliya-store/apks in production. Layout: <APK_DIR>/<package>/<versionCode>.apk and <APK_DIR>/<package>/icon.png. Git never stores APKs except tiny test fixtures.
-- Download endpoint streams the APK with Content-Disposition and increments a per-version counter; SHA-256 stored per version for integrity.
+- CI-only build workflow (user decision): the production server intentionally has NO Go toolchain and no module caches. Code is written and pushed from the server repo; GitHub Actions runs `go mod tidy`, `templ generate`, `go vet`, `go test ./...`, builds `GOOS=linux GOARCH=amd64`, rsyncs the binary to `/srv/kaliya-store/bin/kaliya-store`, installs the systemd unit, and restarts the service. Pre-push compile feedback comes from CI runs, not locally.
+- Server: Ubuntu x86_64 host (this machine). nginx/1.24.0 active, certbot installed; existing vhosts: default, dns.kaliya.one, kaliya.in, sea.kaliya.one; TLS certs under /etc/letsencrypt/live/. Port 8095 verified free (8090 already used by sea.kaliya.one). git and rsync present server-side; passwordless sudo for the ubuntu user works.
+- Repo: /home/ubuntu/kaliya-store, remote git@github.com:sumeetpatelyt/app-store.git, branch main. SSH key ~/.ssh/github_ed25519 authenticates as sumeetpatelyt.
+- Admin auth: bcrypt hash env ADMIN_PASSWORD_HASH preferred; plaintext ADMIN_PASSWORD fallback compared in constant time; HMAC-signed cookie `kstore_admin` (24h); middleware guards /admin/* routes; no user table. CLI subcommands: `hashpass`, `secret`, `parse`.
+- Uploads: multipart APK to a temp file; parse with github.com/shogo82148/androidbinary (`apk.OpenFile`, `PackageName()`, `Manifest().VersionName/VersionCode`, `Label(nil)`, `Icon(nil)` encoded as PNG); SHA-256 and size computed streamingly; typed ErrNotAPK (recovers library panics).
+- Retention: max 3 versions per package ordered by version_code desc (id tiebreak); pruning deletes DB rows and removes their APK files after commit.
+- Storage: APK_DIR filesystem; relative paths in DB. Layout `<APK_DIR>/<package>/<versionCode>.apk` and `<APK_DIR>/<package>/icon.png`; traversal-safe path resolution; git stores no APKs except optional testdata/sample.apk fixture (its absence makes apkparse tests skip).
+- Static frontend assets vendored in web/static (htmx.min.js ~51KB, alpine.min.js ~45KB, app.css) and embedded into the binary via //go:embed from root package `appstore`.
 
 ## Environment variables
 
-| Name | Dev default | Production value |
+| Name | Dev default | Production |
 |---|---|---|
 | LISTEN_ADDR | 127.0.0.1:8095 | 127.0.0.1:8095 |
 | DB_PATH | ./data/store.db | /srv/kaliya-store/store.db |
 | APK_DIR | ./data/apks | /srv/kaliya-store/apks |
-| ADMIN_PASSWORD_HASH | bcrypt hash of dev password | bcrypt hash of real password |
-| SESSION_SECRET | random dev secret | random strong secret |
+| ADMIN_PASSWORD_HASH | empty | bcrypt hash from `kaliya-store hashpass` |
+| ADMIN_PASSWORD | dev plaintext fallback | fallback plaintext (prefer hash) |
+| SESSION_SECRET | – | random 64-hex from `kaliya-store secret` |
 
-## Database schema
+## Database schema (internal/store/store.go)
 
-- apps(id INTEGER PK, package_name TEXT UNIQUE NOT NULL, label TEXT NOT NULL, icon_path TEXT, description TEXT, created_at TIMESTAMP)
-- versions(id INTEGER PK, app_id INTEGER FK apps, version_name TEXT, version_code INTEGER, size_bytes INTEGER, file_path TEXT, sha256 TEXT, uploaded_at TIMESTAMP)
-- versions.downloads INTEGER NOT NULL DEFAULT 0 (atomic UPDATE versions SET downloads = downloads + 1)
+- apps(id, package_name UNIQUE, label, icon_path, description, created_at)
+- versions(id, app_id FK apps ON DELETE CASCADE, version_name, version_code, size_bytes, file_path, sha256, downloads default 0, uploaded_at, UNIQUE(app_id, version_code))
+- Store methods: Open (applies embedded schema), UpsertApp (empty fields preserve existing values), AddVersion (insert or update on duplicate version_code), ListApps(search), GetApp(package), ListVersions(appID), PruneVersions(appID, keep) returns removed rows, IncrementDownload, GetVersion (join for label/package), DeleteVersion.
 
-## Endpoints
+## Endpoints (internal/handlers/server.go)
 
-- GET /            -> app listing grid, newest first
-- GET /apps?q=     -> HTMX fragment: filtered app grid (search box swap target)
-- GET /app/{package} -> detail page: icon, label, description, version list newest-first with download buttons and counts
-- GET /download/{versionID} -> stream APK, increment counter
+- GET /            listing page (Templ Layout+Index)
+- GET /apps?q=     grid fragment when HX-Request header present, else listing page
+- GET /app/{package} detail page with version rows (admin sees Delete buttons)
+- GET /icon/{package} streams stored icon PNG (cached 1h)
+- GET /download/{id} streams APK (Content-Type vnd.android.package-archive, Content-Disposition attachment with sanitized filename, ETag = SHA-256) and increments the counter
 - GET /admin/login, POST /admin/login, POST /admin/logout
-- GET /admin       -> upload page (Alpine progress + toast)
-- POST /admin/upload -> multipart APK upload -> parse -> store -> prune
-- DELETE /admin/version/{id} -> remove version row + file (hx-delete)
-- GET /static/*    -> vendored HTMX, Alpine.js, CSS, icons
-
-## Directory layout
-
-- cmd/server/          main entry, CLI subcommands (serve, parse)
-- internal/apkparse/   APK metadata extraction
-- internal/store/      SQLite migrations + Store methods
-- internal/storage/    filesystem APK/icon storage
-- internal/auth/       session cookie + middleware
-- internal/handlers/   HTTP handlers
-- internal/templates/  .templ components (generated *_templ.go built in CI)
-- web/static/          vendored htmx.min.js, alpine.min.js (or alpine-collapse CDN copy), app.css
-- testdata/            minimal APK fixture for tests
-- deploy/              kaliya-store.service, nginx site file, helper scripts
-- .github/workflows/   ci.yml, deploy.yml
-- SPEC.md, README.md
-
-## Server/ops facts
-
-- nginx template to copy: /etc/nginx/sites-enabled/sea.kaliya.one (80->443 redirect, ssl_certificate paths, client_max_body_size 10240m, proxy_request_buffering off, proxy_pass loopback, long proxy timeouts).
-- Cert issuance: sudo certbot --nginx -d store.kaliya.tech (DNS must point at this host first).
-- systemd unit: deploy/kaliya-store.service, EnvironmentFile or Environment= for vars above, Restart=always, restart via sudo systemctl restart kaliya-store.
-- Deployment: Actions builds GOOS=linux GOARCH=amd64, rsyncs binary + web/static + unit file, restarts service. GitHub secrets needed: SSH_PRIVATE_KEY, SSH_HOST, SSH_USER.
-- Backups: copy DB_PATH file and APK_DIR directory tree (documented in README).
+- GET /admin       upload console (Alpine busy overlay on HTMX request events)
+- POST /admin/upload multipart APK + optional description; responds UploadResult fragment
+- DELETE /admin/version/{id} removes row + file (hx-swap delete)
+- GET /static/*    embedded assets
 
 ## Task checklist (tick + commit after each task)
 
 - [x] Task 0: SPEC.md + repo bootstrap, git init, remote, push to origin/main
-- [ ] Task 1: scaffold toolchain (module, dirs, vendored HTMX/Alpine, Makefile, layout template, / placeholder, handler test)
-- [ ] Task 2: SQLite store layer + migrations + tests (incl. pruning rule)
-- [ ] Task 3: APK parse module + CLI subcommand + fixture test
-- [ ] Task 4: filesystem storage service + tests
-- [ ] Task 5: admin auth (bcrypt env, HMAC cookie, middleware) + tests
-- [ ] Task 6: upload flow end-to-end (parse, store, transactional insert, dedup, prune, 400 on bad APK) + HTTP tests
-- [ ] Task 7: listing + detail Templ pages with HTMX search + tests
-- [ ] Task 8: download endpoint with counter + tests
-- [ ] Task 9: admin UI polish (Alpine progress/toast, delete version) + tests
-- [ ] Task 10: server provisioning + nginx vhost + certbot + TLS live at store.kaliya.tech
-- [ ] Task 11: GitHub Actions ci.yml + deploy.yml, end-to-end deploy verified
-- [ ] Task 12: seed data, README, final SPEC sync, live end-to-end walkthrough
+- [x] Task 1: scaffold toolchain (module, dirs, vendored HTMX/Alpine embedded via go:embed, Makefile, layout template, static routes)
+- [x] Task 2: SQLite store layer + schema + tests incl. retention pruning and dedup
+- [x] Task 3: APK parse module + typed errors + CLI `parse` subcommand + optional-fixture test (skips without testdata/sample.apk)
+- [x] Task 4: filesystem storage service + traversal-safe paths + tests
+- [x] Task 5: admin auth (bcrypt env, HMAC cookie, middleware) + tests
+- [x] Task 6: upload flow end-to-end with injectable parser stub, transactional inserts, dedup, prune, 400 on bad APK + HTTP tests
+- [x] Task 7: listing + detail Templ pages with HTMX search fragment + tests
+- [x] Task 8: download endpoint with counter and headers + tests
+- [x] Task 9: admin UI polish (Alpine progress/toast fragment, delete version) + tests
+- [ ] Task 10: server provisioning + nginx vhost + certbot + TLS live at store.kaliya.tech (status: dirs/env/unit/nginx HTTP vhost staged on server; certbot pending DNS)
+- [x] Task 11: GitHub Actions ci.yml + deploy.yml written; end-to-end deploy verification pending first CI run
+- [ ] Task 12: seed/README done (README expanded); final live walkthrough after deploy (upload real APK, search, download, prune on 4th upload)
+
+## Server/ops state and remaining actions
+
+1. Push this commit; watch GitHub Actions ci+deploy runs for the first real build/test feedback (there is no local compiler).
+2. Provision on server (sudo available): ensure /srv/kaliya-store/{bin,apks} owned by ubuntu; install deploy/kaliya-store.service to /etc/systemd/system with EnvironmentFile=/srv/kaliya-store/env; write env file from deploy/env.example with a strong SESSION_SECRET and an initial ADMIN_PASSWORD (then replace with hash via `hashpass`).
+3. nginx: sites-available/store.kaliya.tech from deploy/nginx-store.kaliya.tech.conf (HTTP-only proxy first), symlink into sites-enabled, nginx -t, reload.
+4. DNS: point store.kaliya.tech A record at this host, then `sudo certbot --nginx -d store.kaliya.tech` to add TLS (the commented TLS block documents the expected result).
+5. GitHub secrets to set in repo settings: SSH_PRIVATE_KEY, SSH_HOST, SSH_USER (deploy workflow will then roll releases automatically).
+6. Post-deploy acceptance: curl https://store.kaliya.tech/ ; admin login; upload one real APK via UI; verify icon/listing/detail/download counter; upload 4 versions of one package to see the oldest pruned from disk and DB.
 
 ## Resume hints
 
-- After any interruption, read this checklist top-down, run `git log --oneline` and `/usr/local/go/bin/go test ./...` to see actual state, then continue from the first unchecked task.
-- Templ generated files are NOT committed; run `templ generate` before build/test.
+- After any interruption: `git log --oneline`, `git status`, read this checklist, then continue from the first unchecked task.
+- No local Go exists: validation comes from the GitHub Actions run for the pushed HEAD. Fix compile/test failures by editing files and pushing again.
+- Templ `*_templ.go` files are generated, gitignored, and produced by `templ generate` in CI before build/test.
+- Service facts: systemd unit name kaliya-store; binary /srv/kaliya-store/bin/kaliya-store; loopback 127.0.0.1:8095; nginx vhost file /etc/nginx/sites-available/store.kaliya.tech.
