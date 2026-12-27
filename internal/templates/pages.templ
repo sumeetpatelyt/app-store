@@ -45,14 +45,12 @@ func initials(s string) string {
 
 func avatarGradient(pkg string) string {
 	palette := []string{
-		"linear-gradient(135deg,#0a84ff,#5e5ce6)",
-		"linear-gradient(135deg,#bf5af2,#5e5ce6)",
-		"linear-gradient(135deg,#30d158,#00b4d8)",
-		"linear-gradient(135deg,#ff9f0a,#ff375f)",
-		"linear-gradient(135deg,#ff453a,#ff9f0a)",
-		"linear-gradient(135deg,#64d2ff,#0a84ff)",
-		"linear-gradient(135deg,#5e5ce6,#bf5af2)",
-		"linear-gradient(135deg,#32d74b,#0a84ff)",
+		"#1c1c1e",
+		"#232326",
+		"#1f242b",
+		"#242226",
+		"#212529",
+		"#1d2228",
 	}
 	if pkg == "" {
 		return palette[0]
@@ -126,7 +124,6 @@ templ Grid(apps []store.App, isAdmin bool, isFiltered bool) {
 		} else {
 			if !isFiltered {
 				<section class="featured-card glass-card" aria-label="Featured app">
-					<div class="featured-glow" style={ "background:" + avatarGradient(apps[0].PackageName) } aria-hidden="true"></div>
 					<div class="featured-body">
 						<span class="featured-badge">Latest Release</span>
 						<div class="featured-row">
@@ -204,7 +201,6 @@ templ Detail(app store.App, versions []store.Version, isAdmin bool) {
 			</a>
 
 			<section class="detail-hero glass-card">
-				<div class="hero-halo" style={ "background:" + avatarGradient(app.PackageName) } aria-hidden="true"></div>
 				<div class="detail-hero-inner">
 					if app.IconPath != "" {
 						<img class="detail-icon" src={ iconSrc(app.PackageName) } alt="" width="104" height="104"/>
