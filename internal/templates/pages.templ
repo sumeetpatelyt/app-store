@@ -191,7 +191,7 @@ templ Detail(app store.App, versions []store.Version, isAdmin bool) {
 								if isAdmin {
 									<button
 										class="pill-btn pill-danger"
-										hx-delete={ templ.SafeURL(fmt.Sprintf("/admin/version/%d", v.ID)) }
+										hx-delete={ templ.SafeURL(fmt.Sprintf("/hattna/version/%d", v.ID)) }
 										hx-confirm={ "Delete version " + v.VersionName + "? This cannot be undone." }
 										hx-target="closest li"
 										hx-swap="delete swap:300ms"
@@ -311,11 +311,11 @@ templ Login(errorMsg string) {
 		<div class="auth-wrap">
 			<div class="auth-card">
 				<img class="auth-logo" src="/static/logo.png" alt="Kaliya Store" width="72" height="72"/>
-				<h1 class="auth-title">Admin Sign In</h1>
+				<h1 class="auth-title">Sign In</h1>
 				if errorMsg != "" {
 					<div class="alert alert-error" role="alert">{ errorMsg }</div>
 				}
-				<form class="auth-form" method="post" action="/admin/login" autocomplete="on">
+				<form class="auth-form" method="post" action="/hattna/login" autocomplete="on">
 					<label class="field-label" for="pw">Password</label>
 					<input class="field-input" id="pw" type="password" name="password" placeholder="Admin password" autofocus="autofocus" autocomplete="current-password"/>
 					<button class="pill-btn pill-primary pill-full" type="submit">Sign In</button>
@@ -343,7 +343,7 @@ templ Admin() {
 				<form
 					id="upload-form"
 					class="upload-form"
-					hx-post="/admin/upload"
+					hx-post="/hattna/upload"
 					hx-encoding="multipart/form-data"
 					hx-target="#upload-result"
 				>
@@ -377,7 +377,7 @@ templ Admin() {
 					<p class="progress-label">Parsing and saving…</p>
 				</div>
 				<div id="upload-result" aria-live="polite"></div>
-				<form class="signout-form" method="post" action="/admin/logout">
+				<form class="signout-form" method="post" action="/hattna/logout">
 					<button class="pill-btn pill-ghost pill-full" type="submit">Sign Out</button>
 				</form>
 			</div>

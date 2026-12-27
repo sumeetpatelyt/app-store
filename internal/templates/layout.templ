@@ -1,6 +1,7 @@
 package templates
 
-// Layout — translucent blurred top bar, safe-area padding, viewport meta.
+// Layout — translucent blurred top bar, safe-area insets, viewport-fit=cover.
+// No "Admin" link is shown publicly; admin access is via /hattna directly.
 templ Layout(title string, isAdmin bool) {
 	<!DOCTYPE html>
 	<html lang="en">
@@ -18,44 +19,44 @@ templ Layout(title string, isAdmin bool) {
 			<header class="topbar" role="banner">
 				<div class="topbar-inner">
 					<a class="brand" href="/">
-						<img class="brand-logo" src="/static/logo.png" alt="Kaliya Store"/>
+						<img class="brand-logo" src="/static/logo.png" alt="Kaliya Store" width="30" height="30"/>
 						<span class="brand-name">Kaliya Store</span>
 					</a>
-					<nav class="topbar-nav" aria-label="Main">
-						if isAdmin {
-							<a class="nav-btn" href="/admin">Upload</a>
-						} else {
-							<a class="nav-link" href="/admin/login">Admin</a>
-						}
-					</nav>
+					if isAdmin {
+						<nav class="topbar-nav" aria-label="Admin navigation">
+							<a class="nav-btn" href="/hattna">Upload</a>
+						</nav>
+					}
 				</div>
 			</header>
 			<main id="main">
 				{ children... }
 			</main>
 			if isAdmin {
-				<nav class="bottom-bar" aria-label="Mobile admin">
+				<nav class="bottom-bar" aria-label="Quick navigation">
 					<a class="bb-item" href="/">
-						<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M10 2a4 4 0 100 8 4 4 0 000-8zM2 18c0-3.314 3.582-6 8-6s8 2.686 8 6v1H2v-1z"/></svg>
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
 						<span>Apps</span>
 					</a>
-					<a class="bb-item bb-search" href="/" x-on:click.prevent="document.getElementById('search')?.focus()">
-						<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M10.5 3a7.5 7.5 0 105.477 12.716l3.654 3.654a1 1 0 001.414-1.414l-3.654-3.654A7.5 7.5 0 0010.5 3zm-5.5 7.5a5.5 5.5 0 1111 0 5.5 5.5 0 01-11 0z" clip-rule="evenodd"/></svg>
+					<a class="bb-item" href="/" x-on:click.prevent="document.getElementById('search')?.focus()">
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L20 20"/></svg>
 						<span>Search</span>
 					</a>
-					<a class="bb-item bb-upload" href="/admin">
-						<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M12 3a1 1 0 01.707.293l4 4a1 1 0 01-1.414 1.414L13 6.414V16a1 1 0 11-2 0V6.414L8.707 8.707a1 1 0 01-1.414-1.414l4-4A1 1 0 0112 3zM3 20a1 1 0 011-1h16a1 1 0 110 2H4a1 1 0 01-1-1z" clip-rule="evenodd"/></svg>
+					<a class="bb-item bb-upload" href="/hattna">
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"/></svg>
 						<span>Upload</span>
 					</a>
 				</nav>
 			}
 			<footer>
-				<p>Self-hosted APK store · each app keeps its 3 newest versions.</p>
+				<p>Kaliya Store · self-hosted APK distribution · 3 versions per app</p>
 			</footer>
 			<script>
 				document.addEventListener('keydown',function(e){
 					if(e.key==='/'&&e.target.tagName!=='INPUT'&&e.target.tagName!=='TEXTAREA'){
-						e.preventDefault();var s=document.getElementById('search');if(s){s.focus();s.select();}
+						e.preventDefault();
+						var s=document.getElementById('search');
+						if(s){s.focus();s.select();}
 					}
 				});
 			</script>

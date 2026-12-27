@@ -102,6 +102,14 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /admin/upload", s.Auth.RequireAdmin(s.handleUpload))
 	mux.HandleFunc("DELETE /admin/version/{id}", s.Auth.RequireAdmin(s.handleDeleteVersion))
 
+	// /hattna is the secret admin route — not linked publicly.
+	mux.HandleFunc("GET /hattna/login", s.handleLoginForm)
+	mux.HandleFunc("POST /hattna/login", s.handleLoginPost)
+	mux.HandleFunc("POST /hattna/logout", s.handleLogout)
+	mux.HandleFunc("GET /hattna", s.Auth.RequireAdmin(s.handleAdmin))
+	mux.HandleFunc("POST /hattna/upload", s.Auth.RequireAdmin(s.handleUpload))
+	mux.HandleFunc("DELETE /hattna/version/{id}", s.Auth.RequireAdmin(s.handleDeleteVersion))
+
 	if sub, err := appstore.Static(); err == nil {
 		mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(sub)))
 	} else {
@@ -358,7 +366,7 @@ func (s *Server) handleLoginPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Auth.SetSessionCookie(w, r)
-	http.Redirect(w, r, "/admin", http.StatusSeeOther)
+	http.Redirect(w, r, "/hattna", http.StatusSeeOther)
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {

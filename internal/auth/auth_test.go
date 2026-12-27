@@ -61,14 +61,14 @@ func TestRequireAdminRedirectsAndAdmits(t *testing.T) {
 	called := false
 	guarded := h.RequireAdmin(func(w http.ResponseWriter, r *http.Request) { called = true })
 
-	r := httptest.NewRequest(http.MethodGet, "/admin", nil)
+	r := httptest.NewRequest(http.MethodGet, "/hattna", nil)
 	w := httptest.NewRecorder()
 	guarded(w, r)
 	if called || w.Code != http.StatusSeeOther {
 		t.Fatalf("unauthenticated: called=%v code=%d", called, w.Code)
 	}
 
-	r = httptest.NewRequest(http.MethodGet, "/admin", nil)
+	r = httptest.NewRequest(http.MethodGet, "/hattna", nil)
 	r.AddCookie(&http.Cookie{Name: CookieName, Value: h.Token(time.Now())})
 	w = httptest.NewRecorder()
 	guarded(w, r)

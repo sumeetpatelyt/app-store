@@ -124,7 +124,7 @@ func (a *Auth) ClearSessionCookie(w http.ResponseWriter) {
 func (a *Auth) RequireAdmin(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !a.IsAdmin(r) {
-			http.Redirect(w, r, "/admin/login", http.StatusSeeOther)
+			http.Redirect(w, r, "/hattna/login", http.StatusSeeOther)
 			return
 		}
 		next(w, r)

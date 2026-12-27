@@ -75,7 +75,7 @@ func do(t *testing.T, h http.Handler, method, target, body string, hdr map[strin
 }
 
 func login(t *testing.T, h http.Handler) string {
-	form := do(t, h, http.MethodPost, "/admin/login", "password=secret-pass",
+	form := do(t, h, http.MethodPost, "/hattna/login", "password=secret-pass",
 		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
 	for _, c := range form.Header().Values("Set-Cookie") {
 		if strings.HasPrefix(c, "kstore_admin=") {
@@ -103,16 +103,16 @@ func TestPublicPagesAndAuthGate(t *testing.T) {
 	}
 
 	// Admin gate.
-	w = do(t, h, http.MethodGet, "/admin", "", nil)
+	w = do(t, h, http.MethodGet, "/hattna", "", nil)
 	if w.Code != http.StatusSeeOther {
-		t.Fatalf("unauthenticated /admin should redirect, got %d", w.Code)
+		t.Fatalf("unauthenticated /hattna should redirect, got %d", w.Code)
 	}
-	w = do(t, h, http.MethodGet, "/admin", "", map[string]string{"Cookie": "kstore_admin=" + login(t, h)})
+	w = do(t, h, http.MethodGet, "/hattna", "", map[string]string{"Cookie": "kstore_admin=" + login(t, h)})
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "Upload APK") {
-		t.Fatalf("authenticated /admin: code=%d", w.Code)
+		t.Fatalf("authenticated /hattna: code=%d", w.Code)
 	}
 	// Wrong password shows an error page.
-	bad := do(t, h, http.MethodPost, "/admin/login", "password=nope",
+	bad := do(t, h, http.MethodPost, "/hattna/login", "password=nope",
 		map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
 	if bad.Code != http.StatusUnauthorized || !strings.Contains(bad.Body.String(), "Wrong password") {
 		t.Fatalf("bad login: code=%d", bad.Code)
@@ -131,7 +131,7 @@ func TestUploadFlowVersionsDownloadPruneDelete(t *testing.T) {
 		fw.Write(content)
 		mw.WriteField("description", "A demo app for tests")
 		mw.Close()
-		r := httptest.NewRequest(http.MethodPost, "/admin/upload", &buf)
+		r := httptest.NewRequest(http.MethodPost, "/hattna/upload", &buf)
 		r.Header.Set("Content-Type", mw.FormDataContentType())
 		r.Header.Set("Cookie", cookie)
 		w := httptest.NewRecorder()
@@ -146,7 +146,7 @@ func TestUploadFlowVersionsDownloadPruneDelete(t *testing.T) {
 		t.Fatalf("invalid upload should 400, got %d body=%s", w.Code, w.Body.String())
 	}
 	// Missing field.
-	empty := do(t, h, http.MethodPost, "/admin/upload", "",
+	empty := do(t, h, http.MethodPost, "/hattna/upload", "",
 		map[string]string{"Cookie": cookie, "Content-Type": "multipart/form-data; boundary=x"})
 	if empty.Code != http.StatusBadRequest {
 		t.Fatalf("missing-field upload should 400, got %d", empty.Code)
@@ -236,7 +236,7 @@ func TestUploadFlowVersionsDownloadPruneDelete(t *testing.T) {
 	if _, err := os.Stat(target); err != nil {
 		t.Fatalf("file to delete missing: %v", err)
 	}
-	w = do(t, h, http.MethodDelete, "/admin/version/"+strconv.FormatInt(vs[2].ID, 10), "",
+	w = do(t, h, http.MethodDelete, "/hattna/version/"+strconv.FormatInt(vs[2].ID, 10), "",
 		map[string]string{"Cookie": cookie})
 	if w.Code != 200 {
 		t.Fatalf("delete version: code=%d", w.Code)
@@ -248,7 +248,7 @@ func TestUploadFlowVersionsDownloadPruneDelete(t *testing.T) {
 		t.Fatalf("deleted row still readable: %v", err)
 	}
 	// Unauthenticated delete is redirected, not performed.
-	w = do(t, h, http.MethodDelete, "/admin/version/1", "", nil)
+	w = do(t, h, http.MethodDelete, "/hattna/version/1", "", nil)
 	if w.Code != http.StatusSeeOther {
 		t.Fatalf("unauthenticated delete should redirect, got %d", w.Code)
 	}
