@@ -30,13 +30,14 @@ const maxUploadBytes = 4 << 30 // 4 GiB
 
 // Config carries environment-derived settings into the server.
 type Config struct {
-	ListenAddr    string
-	DBPath        string
-	APKDir        string   // local temp/storage dir; always required
-	AdminHash     string
-	AdminPlain    string
-	SessionSecret string
-	SiteURL       string   // e.g. https://store.kaliya.tech (for share links)
+	ListenAddr     string
+	DBPath         string
+	APKDir         string // local temp/storage dir; always required
+	StorageBackend string // "local" or "r2" (defaults to "r2" if R2AccountID is set, else "local")
+	AdminHash      string
+	AdminPlain     string
+	SessionSecret  string
+	SiteURL        string // e.g. https://store.kaliya.tech (for share links)
 
 	// R2 — leave empty to use local filesystem storage.
 	R2AccountID       string
@@ -71,8 +72,20 @@ func New(cfg Config) (*Server, error) {
 		return nil, err
 	}
 
+	logger := log.New(os.Stderr, "kaliya-store ", log.LstdFlags)
+
+	backend := strings.ToLower(strings.TrimSpace(cfg.StorageBackend))
+	if backend == "" {
+		if cfg.R2AccountID != "" {
+			backend = "r2"
+		} else {
+			backend = "local"
+		}
+	}
+
 	var files storage.Backend
-	if cfg.R2AccountID != "" {
+	switch backend {
+	case "r2":
 		r2, err := storage.NewR2(storage.R2Config{
 			AccountID:       cfg.R2AccountID,
 			Bucket:          cfg.R2Bucket,
@@ -86,13 +99,18 @@ func New(cfg Config) (*Server, error) {
 			return nil, fmt.Errorf("handlers: R2: %w", err)
 		}
 		files = r2
-	} else {
+		logger.Printf("storage backend: r2 (bucket=%s)", cfg.R2Bucket)
+	case "local":
 		fs, err := storage.New(cfg.APKDir)
 		if err != nil {
 			st.Close()
 			return nil, err
 		}
 		files = fs
+		logger.Printf("storage backend: local (dir=%s)", cfg.APKDir)
+	default:
+		st.Close()
+		return nil, fmt.Errorf("handlers: unknown STORAGE_BACKEND %q (use local or r2)", cfg.StorageBackend)
 	}
 
 	au, err := auth.New(cfg.AdminHash, cfg.AdminPlain, cfg.SessionSecret)
@@ -111,7 +129,7 @@ func New(cfg Config) (*Server, error) {
 		Progress: progress.New(5 * time.Minute),
 		SiteURL:  siteURL,
 		Parse:    apkparse.Parse,
-		logger:   log.New(os.Stderr, "kaliya-store ", log.LstdFlags),
+		logger:   logger,
 	}, nil
 }
 
@@ -290,17 +308,15 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.Store.IncrementDownload(r.Context(), id); err != nil {
-		s.logger.Printf("increment download for %d: %v", id, err)
-	}
-
 	name := downloadFilename(vd.AppLabel, vd.AppPackage, vd.VersionName)
 
 	// R2 path: redirect directly to the public R2 URL — browser downloads
 	// straight from R2 (unlimited free egress). Progress tracking is not
 	// available for R2 redirects; the Alpine widget falls back gracefully.
 	if pub := s.Files.PublicURL(vd.FilePath); pub != "" {
-		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, name))
+		if err := s.Store.IncrementDownload(r.Context(), id); err != nil {
+			s.logger.Printf("increment download for %d: %v", id, err)
+		}
 		http.Redirect(w, r, pub, http.StatusFound)
 		return
 	}
@@ -313,6 +329,10 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer f.Close()
+
+	if err := s.Store.IncrementDownload(r.Context(), id); err != nil {
+		s.logger.Printf("increment download for %d: %v", id, err)
+	}
 
 	// Recover the ModTime for http.ServeContent by stat-ing the underlying file.
 	type stater interface{ Stat() (os.FileInfo, error) }
@@ -507,10 +527,11 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 
 	apkRel, err := s.Files.Save(tmpPath, info.Package, info.VersionCode)
 	if err != nil {
+		s.logger.Printf("store apk for %s (code %d): %v", info.Package, info.VersionCode, err)
 		renderErr(w, http.StatusInternalServerError, "storing apk failed")
 		return
 	}
-	// Save() moved the temp file; the deferred remove now no-ops harmlessly.
+	// Save() moved or uploaded the temp file; the deferred remove now no-ops harmlessly.
 
 	ctx := context.Background()
 	appID, err := s.Store.UpsertApp(ctx, store.App{
@@ -527,7 +548,9 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	if len(info.IconPNG) > 0 {
 		iconRel, err := s.Files.SaveIcon(info.Package, info.IconPNG)
 		if err == nil {
-			s.Store.UpsertApp(ctx, store.App{PackageName: info.Package, IconPath: iconRel})
+			if _, uerr := s.Store.UpsertApp(ctx, store.App{PackageName: info.Package, IconPath: iconRel}); uerr != nil {
+				s.logger.Printf("icon db update for %s: %v", info.Package, uerr)
+			}
 		} else {
 			s.logger.Printf("icon save for %s: %v", info.Package, err)
 		}
@@ -537,9 +560,10 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		VersionName: info.VersionName,
 		VersionCode: info.VersionCode,
 		SizeBytes:   info.SizeBytes,
-		FilePath:     apkRel,
-		SHA256:       info.SHA256,
+		FilePath:    apkRel,
+		SHA256:      info.SHA256,
 	}); err != nil {
+		s.Files.Delete(apkRel)
 		renderErr(w, http.StatusInternalServerError, "saving version failed")
 		return
 	}

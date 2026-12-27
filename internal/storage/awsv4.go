@@ -31,11 +31,13 @@ func hmacSHA256(key, data []byte) []byte {
 }
 
 func (s *awsV4Signer) sign(req *http.Request, body []byte) {
+	s.signHash(req, sha256hex(body))
+}
+
+func (s *awsV4Signer) signHash(req *http.Request, payloadHash string) {
 	now := time.Now().UTC()
 	date := now.Format("20060102")
 	datetime := now.Format("20060102T150405Z")
-
-	payloadHash := sha256hex(body)
 
 	req.Header.Set("x-amz-date", datetime)
 	req.Header.Set("x-amz-content-sha256", payloadHash)
@@ -49,7 +51,11 @@ func (s *awsV4Signer) sign(req *http.Request, body []byte) {
 	for k, vv := range req.Header {
 		lk := strings.ToLower(k)
 		if lk == "host" || strings.HasPrefix(lk, "x-amz-") || lk == "content-type" {
-			headers[lk] = strings.Join(vv, ",")
+			trimmed := make([]string, len(vv))
+			for i, v := range vv {
+				trimmed[i] = strings.TrimSpace(v)
+			}
+			headers[lk] = strings.Join(trimmed, ",")
 			signedKeys = append(signedKeys, lk)
 		}
 	}

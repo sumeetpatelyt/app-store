@@ -1,9 +1,14 @@
 package storage
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -80,5 +85,96 @@ func TestPathEscapeRejected(t *testing.T) {
 	}
 	if err := s.Delete("../../etc/passwd"); err == nil {
 		t.Fatal("traversal delete accepted")
+	}
+}
+
+func TestR2StreamingUploadIconDelete(t *testing.T) {
+	type seenReq struct {
+		method      string
+		path        string
+		contentType string
+		payloadHash string
+		auth        string
+		body        string
+	}
+	var seen []seenReq
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		seen = append(seen, seenReq{
+			method:      r.Method,
+			path:        r.URL.Path,
+			contentType: r.Header.Get("Content-Type"),
+			payloadHash: r.Header.Get("x-amz-content-sha256"),
+			auth:        r.Header.Get("Authorization"),
+			body:        string(b),
+		})
+		if r.Method == http.MethodDelete {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ts.Close()
+
+	dir := t.TempDir()
+	r2, err := NewR2(R2Config{
+		AccountID:       "acct123",
+		Bucket:          "apps",
+		AccessKeyID:     "keyid",
+		SecretAccessKey: "secret",
+		PublicBaseURL:   "https://pub-example.r2.dev/",
+		TempDir:         dir,
+	})
+	if err != nil {
+		t.Fatalf("NewR2: %v", err)
+	}
+	r2.endpoint = ts.URL
+
+	tmp := filepath.Join(dir, "upload.apk")
+	payload := "streamed-apk-payload"
+	if err := os.WriteFile(tmp, []byte(payload), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	key, err := r2.Save(tmp, "com.example.r2", 42)
+	if err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if key != "com.example.r2/42.apk" {
+		t.Fatalf("key = %q", key)
+	}
+	if _, err := os.Stat(tmp); !os.IsNotExist(err) {
+		t.Fatalf("temp file should be removed after Save")
+	}
+	if got := r2.PublicURL(key); got != "https://pub-example.r2.dev/com.example.r2/42.apk" {
+		t.Fatalf("PublicURL = %q", got)
+	}
+	if _, _, err := r2.Open(key); err == nil {
+		t.Fatal("Open on R2 should return error")
+	}
+
+	if _, err := r2.SaveIcon("com.example.r2", []byte("png")); err != nil {
+		t.Fatalf("SaveIcon: %v", err)
+	}
+	if err := r2.Delete(key); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+
+	if len(seen) != 3 {
+		t.Fatalf("expected 3 requests, got %d", len(seen))
+	}
+	sum := sha256.Sum256([]byte(payload))
+	wantHash := hex.EncodeToString(sum[:])
+	if seen[0].method != http.MethodPut || seen[0].path != "/apps/com.example.r2/42.apk" ||
+		seen[0].body != payload || seen[0].payloadHash != wantHash ||
+		seen[0].contentType != "application/vnd.android.package-archive" ||
+		!strings.HasPrefix(seen[0].auth, "AWS4-HMAC-SHA256 ") {
+		t.Fatalf("unexpected PUT apk req: %+v", seen[0])
+	}
+	if seen[1].method != http.MethodPut || seen[1].path != "/apps/com.example.r2/icon.png" ||
+		seen[1].contentType != "image/png" {
+		t.Fatalf("unexpected PUT icon req: %+v", seen[1])
+	}
+	if seen[2].method != http.MethodDelete || seen[2].path != "/apps/com.example.r2/42.apk" {
+		t.Fatalf("unexpected DELETE req: %+v", seen[2])
 	}
 }

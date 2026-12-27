@@ -263,3 +263,32 @@ func TestUploadFlowVersionsDownloadPruneDelete(t *testing.T) {
 		t.Fatalf("unauthenticated delete should redirect, got %d", w.Code)
 	}
 }
+
+func TestStorageBackendSelection(t *testing.T) {
+	dir := t.TempDir()
+	srv, err := New(Config{
+		DBPath:         filepath.Join(dir, "local.db"),
+		APKDir:         filepath.Join(dir, "apks"),
+		StorageBackend: "local",
+		R2AccountID:    "should-be-ignored-when-local",
+		AdminPlain:     "pw",
+		SessionSecret:  "secret",
+	})
+	if err != nil {
+		t.Fatalf("local override failed: %v", err)
+	}
+	defer srv.Close()
+	if _, ok := srv.Files.(*storage.Storage); !ok {
+		t.Fatalf("expected *storage.Storage when STORAGE_BACKEND=local, got %T", srv.Files)
+	}
+
+	if _, err := New(Config{
+		DBPath:         filepath.Join(dir, "bad.db"),
+		APKDir:         filepath.Join(dir, "apks2"),
+		StorageBackend: "bogus",
+		AdminPlain:     "pw",
+		SessionSecret:  "secret",
+	}); err == nil {
+		t.Fatal("expected error for unknown STORAGE_BACKEND")
+	}
+}

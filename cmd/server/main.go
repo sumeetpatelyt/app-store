@@ -27,6 +27,7 @@ func config() handlers.Config {
 		ListenAddr:        env("LISTEN_ADDR", "127.0.0.1:8095"),
 		DBPath:            env("DB_PATH", "data/store.db"),
 		APKDir:            env("APK_DIR", "data/apks"),
+		StorageBackend:    env("STORAGE_BACKEND", ""),
 		AdminHash:         env("ADMIN_PASSWORD_HASH", ""),
 		AdminPlain:        env("ADMIN_PASSWORD", ""),
 		SessionSecret:     env("SESSION_SECRET", ""),
@@ -78,14 +79,15 @@ func main() {
 		}
 	}
 
-	srv, err := handlers.New(config())
+	cfg := config()
+	srv, err := handlers.New(cfg)
 	if err != nil {
 		log.Fatal(err)
 	}
 	defer srv.Close()
 
 	httpSrv := &http.Server{
-		Addr:    env("LISTEN_ADDR", "127.0.0.1:8095"),
+		Addr:    cfg.ListenAddr,
 		Handler: srv.Routes(),
 		// ReadHeaderTimeout prevents Slowloris; no WriteTimeout so that large
 		// APK downloads and SSE streams are never cut off mid-flight.

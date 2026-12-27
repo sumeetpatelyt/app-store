@@ -9,8 +9,9 @@
 package storage
 
 import (
-	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Backend is the common interface both storage implementations satisfy.
@@ -195,8 +197,10 @@ type R2Config struct {
 // R2 is a storage backend that keeps files in a Cloudflare R2 bucket.
 // It uses the S3-compatible endpoint with AWS Signature Version 4.
 type R2 struct {
-	cfg    R2Config
-	signer *awsV4Signer
+	cfg      R2Config
+	endpoint string
+	client   *http.Client
+	signer   *awsV4Signer
 }
 
 // NewR2 constructs an R2 backend and validates the configuration.
@@ -204,24 +208,25 @@ func NewR2(cfg R2Config) (*R2, error) {
 	if cfg.AccountID == "" || cfg.Bucket == "" || cfg.AccessKeyID == "" || cfg.SecretAccessKey == "" {
 		return nil, fmt.Errorf("storage/r2: missing required config (account id, bucket, keys)")
 	}
+	cfg.PublicBaseURL = strings.TrimRight(strings.TrimSpace(cfg.PublicBaseURL), "/")
 	if cfg.PublicBaseURL == "" {
 		return nil, fmt.Errorf("storage/r2: R2_PUBLIC_URL must be set")
 	}
 	if cfg.TempDir == "" {
 		cfg.TempDir = os.TempDir()
 	}
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.ResponseHeaderTimeout = 2 * time.Minute
 	return &R2{
-		cfg:    cfg,
-		signer: &awsV4Signer{keyID: cfg.AccessKeyID, secret: cfg.SecretAccessKey, region: "auto", service: "s3"},
+		cfg:      cfg,
+		endpoint: fmt.Sprintf("https://%s.r2.cloudflarestorage.com", cfg.AccountID),
+		client:   &http.Client{Transport: tr},
+		signer:   &awsV4Signer{keyID: cfg.AccessKeyID, secret: cfg.SecretAccessKey, region: "auto", service: "s3"},
 	}, nil
 }
 
-func (r *R2) endpoint() string {
-	return fmt.Sprintf("https://%s.r2.cloudflarestorage.com", r.cfg.AccountID)
-}
-
 func (r *R2) objectURL(key string) string {
-	return fmt.Sprintf("%s/%s/%s", r.endpoint(), r.cfg.Bucket, key)
+	return fmt.Sprintf("%s/%s/%s", strings.TrimRight(r.endpoint, "/"), r.cfg.Bucket, key)
 }
 
 // Save uploads the temp file to R2 and returns the object key.
@@ -265,20 +270,23 @@ func (r *R2) SaveIcon(pkg string, png []byte) (string, error) {
 
 // Delete removes an R2 object (404 is silently ignored).
 func (r *R2) Delete(key string) error {
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodDelete, r.objectURL(key), nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, r.objectURL(key), nil)
 	if err != nil {
 		return err
 	}
 	r.signer.sign(req, nil)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := r.client.Do(req)
 	if err != nil {
 		return err
 	}
-	resp.Body.Close()
-	if resp.StatusCode == http.StatusNoContent || resp.StatusCode == http.StatusNotFound {
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNoContent || resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusOK {
 		return nil
 	}
-	return fmt.Errorf("storage/r2: delete %s: status %d", key, resp.StatusCode)
+	detail, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+	return fmt.Errorf("storage/r2: delete %s: status %d: %s", key, resp.StatusCode, strings.TrimSpace(string(detail)))
 }
 
 // PublicURL returns the direct R2 public URL for the object.
@@ -293,7 +301,7 @@ func (r *R2) Open(_ string) (io.ReadSeekCloser, int64, error) {
 	return nil, 0, fmt.Errorf("storage/r2: use PublicURL redirect instead of Open")
 }
 
-// upload sends a file to R2 via a signed PUT request.
+// upload streams a file to R2 via a signed PUT request without buffering it in memory.
 func (r *R2) upload(localPath, key, contentType string) error {
 	f, err := os.Open(localPath)
 	if err != nil {
@@ -305,28 +313,32 @@ func (r *R2) upload(localPath, key, contentType string) error {
 		return err
 	}
 
-	// Read once to sign the payload hash, then rewind.
-	body, err := io.ReadAll(f)
-	if err != nil {
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return err
+	}
+	payloadHash := hex.EncodeToString(h.Sum(nil))
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
 
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodPut,
-		r.objectURL(key), bytes.NewReader(body))
+		r.objectURL(key), f)
 	if err != nil {
 		return err
 	}
 	req.ContentLength = fi.Size()
 	req.Header.Set("Content-Type", contentType)
-	r.signer.sign(req, body)
+	r.signer.signHash(req, payloadHash)
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := r.client.Do(req)
 	if err != nil {
 		return err
 	}
-	resp.Body.Close()
+	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		return fmt.Errorf("storage/r2: PUT %s: status %d", key, resp.StatusCode)
+		detail, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("storage/r2: PUT %s: status %d: %s", key, resp.StatusCode, strings.TrimSpace(string(detail)))
 	}
 	return nil
 }
