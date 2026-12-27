@@ -1,7 +1,7 @@
 # Kaliya Store - Implementation Spec (resumable)
 
 Mini Play Store served at https://store.kaliya.tech. Single admin uploads APKs; anonymous visitors browse, search, and download. Each app keeps up to 3 versions; older versions are pruned automatically. Single Go binary behind existing nginx, built by GitHub Actions, deployed over SSH.
-
+Owner : Sumeet 
 This document is the source of truth for any agent/human resuming work. Update the task checklist below as tasks complete, then commit.
 
 ## Confirmed decisions
