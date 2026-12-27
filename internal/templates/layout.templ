@@ -1,7 +1,6 @@
 package templates
 
-// Layout is the shared HTML shell. Content blocks passed by callers render
-// where { children... } appears.
+// Layout is the shared HTML shell.
 templ Layout(title string, isAdmin bool) {
 	<!DOCTYPE html>
 	<html lang="en">
@@ -15,14 +14,26 @@ templ Layout(title string, isAdmin bool) {
 		</head>
 		<body>
 			<header class="topbar">
-				<a class="brand" href="/">Kaliya Store</a>
-				<nav>
-					if isAdmin {
-						<a href="/admin">Upload</a>
-					} else {
-						<a href="/admin/login">Admin</a>
-					}
-				</nav>
+				<div class="topbar-inner">
+					<a class="brand" href="/">
+						<svg class="brand-logo" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+							<rect width="36" height="36" rx="10" fill="#6ea8fe"/>
+							<path d="M10 26 L18 10 L26 26" stroke="#0b1220" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+							<path d="M13 21 h10" stroke="#0b1220" stroke-width="2.5" stroke-linecap="round"/>
+						</svg>
+						<span>Kaliya Store</span>
+					</a>
+					<nav>
+						if isAdmin {
+							<a class="nav-btn" href="/admin">
+								<svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M10 2a4 4 0 00-4 4 4 4 0 004 4 4 4 0 004-4 4 4 0 00-4-4zm0 10c-4.418 0-8 1.79-8 4v1h16v-1c0-2.21-3.582-4-8-4z"/></svg>
+								Upload APK
+							</a>
+						} else {
+							<a class="nav-link" href="/admin/login">Admin</a>
+						}
+					</nav>
+				</div>
 			</header>
 			<main>
 				{ children... }
@@ -30,6 +41,16 @@ templ Layout(title string, isAdmin bool) {
 			<footer>
 				<p>Self-hosted APK store · each app keeps its 3 newest versions.</p>
 			</footer>
+			<script>
+				// "/" shortcut focuses the search box
+				document.addEventListener('keydown', function(e) {
+					if (e.key === '/' && e.target.tagName !== 'INPUT' && e.target.tagName !== 'TEXTAREA') {
+						e.preventDefault();
+						var s = document.getElementById('search');
+						if (s) { s.focus(); s.select(); }
+					}
+				});
+			</script>
 		</body>
 	</html>
 }

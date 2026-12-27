@@ -135,7 +135,7 @@ func (s *Server) renderListing(w http.ResponseWriter, r *http.Request, q string)
 	}
 	if r.Header.Get("HX-Request") != "" && r.URL.Path == "/apps" {
 		// Search fragment swap: send only the grid.
-		if err := templates.Grid(apps).Render(r.Context(), w); err != nil {
+		if err := templates.Grid(apps, s.Auth.IsAdmin(r)).Render(r.Context(), w); err != nil {
 			s.logger.Printf("render grid: %v", err)
 		}
 		return
@@ -386,7 +386,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := templates.UploadResult(info.Label, info.VersionName).Render(r.Context(), w); err != nil {
+	if err := templates.UploadResult(info.Label, info.VersionName, info.Package).Render(r.Context(), w); err != nil {
 		s.logger.Printf("render upload result: %v", err)
 	}
 }

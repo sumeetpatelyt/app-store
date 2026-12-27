@@ -2,148 +2,330 @@ package templates
 
 import (
 	"fmt"
+	"strings"
+	"time"
 
 	"github.com/sumeetpatelyt/app-store/internal/store"
 )
 
-// Index is the public listing page; its search box drives the Grid fragment.
-templ Index(apps []store.App, query string, isAdmin bool) {
-	@Layout("Apps", isAdmin) {
-		<section class="searchbar">
-			<input
-				type="search"
-				name="q"
-				placeholder="Search apps…"
-				value={ query }
-				hx-get="/apps"
-				hx-trigger="input changed delay:300ms, search"
-				hx-target="#grid"
-				hx-swap="outerHTML"
-			/>
-		</section>
-		@Grid(apps)
+// fmtSize converts bytes to a human-readable string (KB / MB / GB).
+func fmtSize(b int64) string {
+	switch {
+	case b >= 1<<30:
+		return fmt.Sprintf("%.1f GB", float64(b)/(1<<30))
+	case b >= 1<<20:
+		return fmt.Sprintf("%.1f MB", float64(b)/(1<<20))
+	case b >= 1<<10:
+		return fmt.Sprintf("%.0f KB", float64(b)/(1<<10))
+	default:
+		return fmt.Sprintf("%d B", b)
 	}
 }
 
-// Grid renders the swap target fragment: #grid is replaced wholesale by
-// GET /apps?q=… responses so search updates without a full page load.
-templ Grid(apps []store.App) {
-	<div id="grid" class="grid">
+// fmtDate formats a time.Time as "2 Jan 2006".
+func fmtDate(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format("2 Jan 2006")
+}
+
+// initials returns the first Unicode letter of s, upper-cased, or "?".
+func initials(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "?"
+	}
+	r := []rune(s)
+	return strings.ToUpper(string(r[0]))
+}
+
+// avatarColor returns one of eight deterministic CSS background colours
+// based on the first byte of the package name.
+func avatarColor(pkg string) string {
+	palette := []string{
+		"#4f7fe8", "#6e57e0", "#2eab7c", "#c0624e",
+		"#b87333", "#3a9bd5", "#7c5cbf", "#2e8b57",
+	}
+	if pkg == "" {
+		return palette[0]
+	}
+	return palette[int(pkg[0])%len(palette)]
+}
+
+// Index is the public listing page.
+templ Index(apps []store.App, query string, isAdmin bool) {
+	@Layout("Apps", isAdmin) {
+		<div class="search-wrap">
+			<div class="search-box" x-data="{ q: '' }">
+				<svg class="search-icon" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M9 3a6 6 0 100 12A6 6 0 009 3zm-8 6a8 8 0 1114.32 4.906l4.387 4.387a1 1 0 01-1.414 1.414l-4.387-4.387A8 8 0 011 9z" clip-rule="evenodd"/></svg>
+				<input
+					id="search"
+					type="search"
+					name="q"
+					placeholder="Search apps… (press / to focus)"
+					value={ query }
+					autocomplete="off"
+					hx-get="/apps"
+					hx-trigger="input changed delay:300ms, search"
+					hx-target="#grid"
+					hx-swap="outerHTML"
+					hx-indicator="#search-spin"
+					x-model="q"
+				/>
+				<span id="search-spin" class="htmx-indicator search-spin" aria-hidden="true"></span>
+				<button
+					class="search-clear"
+					type="button"
+					x-show="q.length > 0"
+					x-on:click="q = ''; $el.closest('.search-box').querySelector('input').value = ''; htmx.trigger('#search','search')"
+					aria-label="Clear search"
+				>
+					<svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" clip-rule="evenodd"/></svg>
+				</button>
+			</div>
+		</div>
+		@Grid(apps, isAdmin)
+	}
+}
+
+// Grid is the HTMX swap target.
+templ Grid(apps []store.App, isAdmin bool) {
+	<div id="grid">
 		if len(apps) == 0 {
-			<p class="empty">No apps found.</p>
+			<div class="empty-state">
+				<svg class="empty-icon" viewBox="0 0 64 64" fill="none"><rect x="8" y="12" width="48" height="40" rx="6" stroke="currentColor" stroke-width="3"/><path d="M22 28h20M22 36h12" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg>
+				<p class="empty-title">No apps found</p>
+				<p class="empty-sub">Try a different search term.</p>
+				if isAdmin {
+					<a class="btn btn-primary" href="/admin">Upload your first APK</a>
+				}
+			</div>
 		} else {
-			for _, a := range apps {
-				<a class="card" href={ templ.SafeURL("/app/" + a.PackageName) }>
-					if a.IconPath != "" {
-						<img class="icon" src={ templ.SafeURL("/icon/" + a.PackageName) } alt=""/>
-					} else {
-						<div class="icon icon-blank"></div>
-					}
-					<div class="cardbody">
-						<h3>{ a.Label }</h3>
-						<p class="pkg">{ a.PackageName }</p>
-						if a.LatestVersionName != "" {
-							<p class="meta">{ a.LatestVersionName } · { fmt.Sprintf("%d downloads", a.TotalDownloads) }</p>
-						}
-					</div>
-				</a>
-			}
+			<ul class="app-grid">
+				for _, a := range apps {
+					<li class="card">
+						<a class="card-icon-link" href={ templ.SafeURL("/app/" + a.PackageName) } tabindex="-1" aria-hidden="true">
+							if a.IconPath != "" {
+								<img class="app-icon" src={ templ.SafeURL("/icon/" + a.PackageName) } alt="" loading="lazy"/>
+							} else {
+								<div class="app-icon avatar" style={ "background:" + avatarColor(a.PackageName) }>{ initials(a.Label) }</div>
+							}
+						</a>
+						<div class="card-body">
+							<a class="card-name" href={ templ.SafeURL("/app/" + a.PackageName) }>{ a.Label }</a>
+							<p class="card-pkg" title={ a.PackageName }>{ a.PackageName }</p>
+							<div class="card-meta">
+								if a.LatestVersionName != "" {
+									<span class="badge">{ a.LatestVersionName }</span>
+								}
+								if a.TotalDownloads > 0 {
+									<span class="card-dl">
+										<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 12l-4-4h2.5V3h3v5H12L8 12z"/><path d="M2 14h12v1.5H2z"/></svg>
+										{ fmt.Sprintf("%d", a.TotalDownloads) }
+									</span>
+								}
+							</div>
+						</div>
+						<a class="card-dl-btn" href={ templ.SafeURL("/app/" + a.PackageName) } aria-label={ "View " + a.Label }>
+							<svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M7.293 14.707a1 1 0 010-1.414L10.586 10 7.293 6.707a1 1 0 011.414-1.414l4 4a1 1 0 010 1.414l-4 4a1 1 0 01-1.414 0z" clip-rule="evenodd"/></svg>
+						</a>
+					</li>
+				}
+			</ul>
 		}
 	</div>
 }
 
-// Detail is one app's page: header plus newest-first version list.
+// Detail is one app's page.
 templ Detail(app store.App, versions []store.Version, isAdmin bool) {
 	@Layout(app.Label, isAdmin) {
-		<section class="apphead">
+		<div class="detail-hero">
 			if app.IconPath != "" {
-				<img class="icon big" src={ templ.SafeURL("/icon/" + app.PackageName) } alt=""/>
+				<img class="detail-icon" src={ templ.SafeURL("/icon/" + app.PackageName) } alt=""/>
 			} else {
-				<div class="icon icon-blank big"></div>
+				<div class="detail-icon avatar" style={ "background:" + avatarColor(app.PackageName) }>{ initials(app.Label) }</div>
 			}
-			<div>
-				<h1>{ app.Label }</h1>
-				<p class="pkg">{ app.PackageName }</p>
+			<div class="detail-info">
+				<h1 class="detail-title">{ app.Label }</h1>
+				<div class="detail-pkg-row" x-data="{ copied: false }">
+					<span class="detail-pkg" title={ app.PackageName }>{ app.PackageName }</span>
+					<button
+						class="copy-btn"
+						x-on:click={ "navigator.clipboard.writeText('" + app.PackageName + "').then(()=>{copied=true;setTimeout(()=>copied=false,1500)})" }
+						x-bind:class="copied ? 'copy-btn copied' : 'copy-btn'"
+						title="Copy package name"
+						aria-label="Copy package name"
+					>
+						<svg x-show="!copied" viewBox="0 0 20 20" fill="currentColor"><path d="M8 3a1 1 0 011-1h2a1 1 0 110 2H9a1 1 0 01-1-1z"/><path d="M6 3a2 2 0 00-2 2v11a2 2 0 002 2h8a2 2 0 002-2V5a2 2 0 00-2-2 3 3 0 01-3 3H9a3 3 0 01-3-3z"/></svg>
+						<svg x-show="copied" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clip-rule="evenodd"/></svg>
+					</button>
+				</div>
 				if app.Description != "" {
-					<p class="desc">{ app.Description }</p>
+					<p class="detail-desc">{ app.Description }</p>
+				}
+				if len(versions) > 0 {
+					<a class="btn btn-primary btn-lg" href={ templ.SafeURL(fmt.Sprintf("/download/%d", versions[0].ID)) }>
+						<svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M3 17a1 1 0 011-1h12a1 1 0 110 2H4a1 1 0 01-1-1zm3.293-7.707a1 1 0 011.414 0L9 10.586V3a1 1 0 112 0v7.586l1.293-1.293a1 1 0 111.414 1.414l-3 3a1 1 0 01-1.414 0l-3-3a1 1 0 010-1.414z" clip-rule="evenodd"/></svg>
+						Download { versions[0].VersionName }
+					</a>
 				}
 			</div>
+			<div class="detail-qr">
+				<img
+					src={ templ.SafeURL("https://api.qrserver.com/v1/create-qr-code/?size=120x120&data=https://store.kaliya.tech/app/" + app.PackageName) }
+					alt="QR code to this page"
+					width="120"
+					height="120"
+					loading="lazy"
+				/>
+				<p class="qr-label">Scan to install</p>
+			</div>
+		</div>
+		<section class="versions-section">
+			<h2 class="section-title">Versions</h2>
+			<ul class="versions">
+				for _, v := range versions {
+					<li class="version-row">
+						<div class="version-left">
+							<span class="version-name">{ v.VersionName }</span>
+							<span class="version-code">code { fmt.Sprintf("%d", v.VersionCode) }</span>
+						</div>
+						<div class="version-meta">
+							if !v.UploadedAt.IsZero() {
+								<span>{ fmtDate(v.UploadedAt) }</span>
+							}
+							<span>{ fmtSize(v.SizeBytes) }</span>
+							if v.Downloads > 0 {
+								<span>{ fmt.Sprintf("%d dl", v.Downloads) }</span>
+							}
+						</div>
+						if v.SHA256 != "" {
+							<p class="sha-row">
+								<span class="sha-label">SHA-256</span>
+								<code class="sha-val" title={ v.SHA256 }>{ v.SHA256[:16] }…</code>
+							</p>
+						}
+						<div class="version-actions">
+							<a class="btn btn-primary" href={ templ.SafeURL(fmt.Sprintf("/download/%d", v.ID)) }>
+								<svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M3 17a1 1 0 011-1h12a1 1 0 110 2H4a1 1 0 01-1-1zm3.293-7.707a1 1 0 011.414 0L9 10.586V3a1 1 0 112 0v7.586l1.293-1.293a1 1 0 111.414 1.414l-3 3a1 1 0 01-1.414 0l-3-3a1 1 0 010-1.414z" clip-rule="evenodd"/></svg>
+								Download
+							</a>
+							if isAdmin {
+								<button
+									class="btn btn-danger"
+									hx-delete={ templ.SafeURL(fmt.Sprintf("/admin/version/%d", v.ID)) }
+									hx-confirm={ "Delete version " + v.VersionName + " and its APK file? This cannot be undone." }
+									hx-target="closest li"
+									hx-swap="delete swap:300ms"
+								>
+									<svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M9 2a1 1 0 00-.894.553L7.382 4H4a1 1 0 000 2v10a2 2 0 002 2h8a2 2 0 002-2V6a1 1 0 100-2h-3.382l-.724-1.447A1 1 0 0011 2H9zM7 8a1 1 0 012 0v6a1 1 0 11-2 0V8zm4 0a1 1 0 012 0v6a1 1 0 11-2 0V8z" clip-rule="evenodd"/></svg>
+									Delete
+								</button>
+							}
+						</div>
+					</li>
+				}
+			</ul>
 		</section>
-		<h2>Versions</h2>
-		<ul class="versions">
-			for _, v := range versions {
-				<li>
-					<span class="vname">{ v.VersionName } <small>(code { fmt.Sprintf("%d", v.VersionCode) })</small></span>
-					<span class="meta">{ fmt.Sprintf("%d downloads · %.1f MB", v.Downloads, float64(v.SizeBytes)/1024/1024) }</span>
-					<a class="btn" href={ templ.SafeURL(fmt.Sprintf("/download/%d", v.ID)) } download="download">Download</a>
-					if isAdmin {
-						<button
-							class="danger"
-							hx-delete={ templ.SafeURL(fmt.Sprintf("/admin/version/%d", v.ID)) }
-							hx-confirm="Delete this version and its APK file?"
-							hx-target="closest li"
-							hx-swap="delete"
-						>Delete</button>
-					}
-				</li>
-			}
-		</ul>
 	}
 }
 
 // Login is the admin sign-in form.
 templ Login(errorMsg string) {
 	@Layout("Sign in", false) {
-		<section class="loginbox">
-			<h1>Admin sign in</h1>
-			if errorMsg != "" {
-				<p class="error">{ errorMsg }</p>
-			}
-			<form method="post" action="/admin/login">
-				<input type="password" name="password" placeholder="Admin password" autofocus="autofocus"/>
-				<button type="submit">Sign in</button>
-			</form>
-		</section>
-	}
-}
-
-// Admin is the upload console. Alpine tracks HTMX request lifecycle for the
-// busy overlay; the HTMX response swaps into #upload-result.
-templ Admin() {
-	@Layout("Admin", true) {
-		<section x-data="{ busy: false }" x-on:htmx:before-request="busy = true" x-on:htmx:after-request="busy = false">
-			<h1>Upload APK</h1>
-			<form
-				class="uploadform"
-				hx-post="/admin/upload"
-				hx-encoding="multipart/form-data"
-				hx-target="#upload-result"
-			>
-				<label>
-					APK file
-					<input type="file" name="apk" accept=".apk" required="required"/>
-				</label>
-				<label>
-					Description (optional, kept across uploads)
-					<textarea name="description" rows="4"></textarea>
-				</label>
-				<button type="submit">Upload</button>
-			</form>
-			<div class="progress" x-show="busy">
-				<span>Uploading and parsing APK…</span>
-				<div class="bar"><div class="indeterminate"></div></div>
+		<div class="auth-wrap">
+			<div class="auth-card">
+				<div class="auth-logo">
+					<svg viewBox="0 0 36 36" fill="none"><rect width="36" height="36" rx="10" fill="#6ea8fe"/><path d="M10 26 L18 10 L26 26" stroke="#0b1220" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><path d="M13 21 h10" stroke="#0b1220" stroke-width="2.5" stroke-linecap="round"/></svg>
+				</div>
+				<h1 class="auth-title">Admin sign in</h1>
+				<p class="auth-sub">Kaliya Store</p>
+				if errorMsg != "" {
+					<div class="alert alert-error" role="alert">{ errorMsg }</div>
+				}
+				<form class="auth-form" method="post" action="/admin/login">
+					<label class="field-label" for="pw">Password</label>
+					<input class="field-input" id="pw" type="password" name="password" placeholder="Enter admin password" autofocus="autofocus" autocomplete="current-password"/>
+					<button class="btn btn-primary btn-full" type="submit">Sign in</button>
+				</form>
 			</div>
-			<div id="upload-result" aria-live="polite"></div>
-			<form method="post" action="/admin/logout">
-				<button type="submit" class="ghost">Sign out</button>
-			</form>
-		</section>
+		</div>
 	}
 }
 
-// UploadResult is the fragment returned after an upload attempt.
-templ UploadResult(label, versionName string) {
-	<div class="result ok">
-		Uploaded <strong>{ label }</strong> version <strong>{ versionName }</strong>.
+// Admin is the upload console with Alpine drag-and-drop + progress.
+templ Admin() {
+	@Layout("Upload APK", true) {
+		<div class="upload-wrap">
+			<div
+				class="upload-card"
+				x-data="{
+					busy: false,
+					file: null,
+					dragover: false,
+					onFile(f) { this.file = f; },
+					onDrop(e) { this.dragover=false; var f=e.dataTransfer.files[0]; if(f){ this.file=f; document.getElementById('apk-input').files = e.dataTransfer.files; } }
+				}"
+				x-on:htmx:before-request="busy = true"
+				x-on:htmx:after-request="busy = false"
+			>
+				<h1 class="upload-title">Upload APK</h1>
+				<form
+					id="upload-form"
+					class="upload-form"
+					hx-post="/admin/upload"
+					hx-encoding="multipart/form-data"
+					hx-target="#upload-result"
+				>
+					<div
+						class="dropzone"
+						x-bind:class="dragover ? 'dropzone dragover' : 'dropzone'"
+						x-on:dragover.prevent="dragover = true"
+						x-on:dragleave.prevent="dragover = false"
+						x-on:drop.prevent="onDrop($event)"
+						x-on:click="document.getElementById('apk-input').click()"
+					>
+						<svg class="drop-icon" viewBox="0 0 48 48" fill="none"><rect x="4" y="8" width="40" height="32" rx="6" stroke="currentColor" stroke-width="2.5"/><path d="M24 16v16M17 29l7 7 7-7" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+						<p class="drop-label" x-show="!file">Drag &amp; drop an APK here, or <span class="drop-link">browse</span></p>
+						<p class="drop-label selected" x-show="file" x-cloak>
+							<svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M3 17a1 1 0 011-1h12a1 1 0 110 2H4a1 1 0 01-1-1zM6.293 9.293a1 1 0 011.414 0L9 10.586V3a1 1 0 112 0v7.586l1.293-1.293a1 1 0 111.414 1.414l-3 3a1 1 0 01-1.414 0l-3-3a1 1 0 010-1.414z" clip-rule="evenodd"/></svg>
+							<span x-text="file ? file.name + ' (' + (file.size/1024/1024).toFixed(1) + ' MB)' : ''"></span>
+						</p>
+						<input
+							id="apk-input"
+							type="file"
+							name="apk"
+							accept=".apk"
+							required="required"
+							class="sr-only"
+							x-on:change="onFile($event.target.files[0])"
+						/>
+					</div>
+					<label class="field-label" for="desc">Description <span class="optional">(optional)</span></label>
+					<textarea class="field-input" id="desc" name="description" rows="3" placeholder="Short description shown on the app page…"></textarea>
+					<button class="btn btn-primary btn-full" type="submit" x-bind:disabled="busy">
+						<span x-show="!busy">Upload APK</span>
+						<span x-show="busy" x-cloak>Uploading…</span>
+					</button>
+				</form>
+				<div class="upload-progress" x-show="busy" x-cloak aria-live="polite">
+					<div class="progress-bar"><div class="progress-fill"></div></div>
+					<p class="progress-label">Parsing APK and saving…</p>
+				</div>
+				<div id="upload-result" aria-live="polite"></div>
+				<form class="signout-form" method="post" action="/admin/logout">
+					<button class="btn btn-ghost" type="submit">Sign out</button>
+				</form>
+			</div>
+		</div>
+	}
+}
+
+// UploadResult is the HTMX fragment returned after a successful upload.
+templ UploadResult(label, versionName, pkg string) {
+	<div class="alert alert-success" role="status">
+		<svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd"/></svg>
+		<span>Uploaded <strong>{ label }</strong> version <strong>{ versionName }</strong>. <a href={ templ.SafeURL("/app/" + pkg) }>View app →</a></span>
 	</div>
 }
