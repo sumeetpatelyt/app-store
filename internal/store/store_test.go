@@ -100,13 +100,31 @@ func TestVersionPruneKeepsThree(t *testing.T) {
 			t.Fatalf("version %d: want code %d, got %d", i, want, vs[i].VersionCode)
 		}
 	}
-	// Dedup: re-adding code 4 updates rather than inserts.
-	if _, err := s.AddVersion(ctx, Version{AppID: id, VersionCode: 4,
-		VersionName: "1.3-fixed", FilePath: "fixed.apk"}); err != nil {
+	// Deeper history: codes 5 and 6 arrive, so codes 2 and 3 must both go.
+	for _, code := range []int64{5, 6} {
+		if _, err := s.AddVersion(ctx, Version{AppID: id, VersionCode: code,
+			VersionName: "1.4", FilePath: filepath.Join("com.example.pruneme", "x.apk")}); err != nil {
+			t.Fatalf("add %d: %v", code, err)
+		}
+	}
+	pruned, err = s.PruneVersions(ctx, id, 3)
+	if err != nil {
+		t.Fatalf("prune deep: %v", err)
+	}
+	if len(pruned) != 2 {
+		t.Fatalf("want 2 pruned rows for codes 2 and 3, got %+v", pruned)
+	}
+	vs, _ = s.ListVersions(ctx, id)
+	if len(vs) != 3 || vs[0].VersionCode != 6 || vs[2].VersionCode != 4 {
+		t.Fatalf("deep prune retained wrong set: %+v", vs)
+	}
+	// Dedup: re-adding the newest code updates rather than inserts.
+	if _, err := s.AddVersion(ctx, Version{AppID: id, VersionCode: 6,
+		VersionName: "1.6-fixed", FilePath: "fixed.apk"}); err != nil {
 		t.Fatalf("dedup insert: %v", err)
 	}
 	vs, _ = s.ListVersions(ctx, id)
-	if len(vs) != 3 || vs[0].VersionName != "1.3-fixed" || vs[0].FilePath != "fixed.apk" {
+	if len(vs) != 3 || vs[0].VersionName != "1.6-fixed" || vs[0].FilePath != "fixed.apk" {
 		t.Fatalf("dedup result: %+v", vs)
 	}
 }

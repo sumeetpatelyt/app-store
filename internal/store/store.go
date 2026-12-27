@@ -270,13 +270,16 @@ SELECT id, file_path FROM versions WHERE app_id = ? ORDER BY version_code DESC, 
 	}
 	var pruned []Pruned
 	var doomed []int64
+	kept := 0
 	for rows.Next() {
 		var p Pruned
 		if err := rows.Scan(&p.ID, &p.FilePath); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		if len(doomed) < keep {
+		// Rows arrive newest-first: the first `keep` are retained, the rest pruned.
+		if kept < keep {
+			kept++
 			continue
 		}
 		doomed = append(doomed, p.ID)
