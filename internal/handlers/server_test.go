@@ -364,3 +364,57 @@ func TestAdminManageEditIconAndDeleteApp(t *testing.T) {
 		t.Fatalf("deleted app still in DB: %v", err)
 	}
 }
+
+func TestCommentsSubmitPrivacyAndDelete(t *testing.T) {
+	srv := newTestServer(t)
+	h := srv.Routes()
+	cookie := "kstore_admin=" + login(t, h)
+	ctx := t.Context()
+
+	appID, err := srv.Store.UpsertApp(ctx, store.App{PackageName: "com.test.fb", Label: "FeedApp"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.Store.AddVersion(ctx, store.Version{AppID: appID, VersionCode: 1, VersionName: "1.0", FilePath: "p/1.apk"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Home card has stretched link for whole-card clicking.
+	home := do(t, h, http.MethodGet, "/", "", nil)
+	if !strings.Contains(home.Body.String(), "card-hit") {
+		t.Fatal("home page missing whole-card click overlay")
+	}
+
+	// Public comment stores real IP from proxy header, but does NOT leak IP to public viewers.
+	post := do(t, h, http.MethodPost, "/app/com.test.fb/comment",
+		"author=Bob&body=Works+great",
+		map[string]string{
+			"Content-Type":    "application/x-www-form-urlencoded",
+			"X-Forwarded-For": "203.0.113.42, 10.0.0.1",
+		})
+	if post.Code != 200 || !strings.Contains(post.Body.String(), "Works great") || !strings.Contains(post.Body.String(), "Bob") {
+		t.Fatalf("comment post failed: code=%d body=%s", post.Code, post.Body.String())
+	}
+	if strings.Contains(post.Body.String(), "203.0.113.42") {
+		t.Fatal("visitor IP must NOT be shown to unauthenticated visitors")
+	}
+
+	comments, err := srv.Store.ListComments(ctx, appID)
+	if err != nil || len(comments) != 1 || comments[0].IPAddress != "203.0.113.42" {
+		t.Fatalf("stored comment/ip mismatch: %+v err=%v", comments, err)
+	}
+
+	// Admin sees the recorded IP and can delete the comment.
+	adminView := do(t, h, http.MethodGet, "/app/com.test.fb", "", map[string]string{"Cookie": cookie})
+	if adminView.Code != 200 || !strings.Contains(adminView.Body.String(), "203.0.113.42") {
+		t.Fatalf("admin detail view missing recorded IP")
+	}
+	del := do(t, h, http.MethodDelete, "/hattna/comment/"+strconv.FormatInt(comments[0].ID, 10), "", map[string]string{"Cookie": cookie})
+	if del.Code != 200 {
+		t.Fatalf("admin delete comment failed: code=%d", del.Code)
+	}
+	comments, _ = srv.Store.ListComments(ctx, appID)
+	if len(comments) != 0 {
+		t.Fatalf("comment not deleted: %+v", comments)
+	}
+}

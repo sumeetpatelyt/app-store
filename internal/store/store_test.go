@@ -211,3 +211,34 @@ func TestAdminStatsUpdateAndDeleteApp(t *testing.T) {
 		t.Fatalf("deleted app still exists: %v", err)
 	}
 }
+
+func TestCommentsLifecycle(t *testing.T) {
+	s := openTemp(t)
+	ctx := t.Context()
+
+	appID, err := s.UpsertApp(ctx, App{PackageName: "com.example.chat", Label: "Chat"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c1, err := s.AddComment(ctx, Comment{AppID: appID, Author: "", Body: "Great app!", IPAddress: "203.0.113.10"})
+	if err != nil {
+		t.Fatalf("add comment: %v", err)
+	}
+	if c1.Author != "Anonymous" || c1.IPAddress != "203.0.113.10" {
+		t.Fatalf("unexpected comment: %+v", c1)
+	}
+	c2, err := s.AddComment(ctx, Comment{AppID: appID, Author: "Alice", Body: "Crash on Android 15", IPAddress: "198.51.100.7"})
+	if err != nil {
+		t.Fatalf("add comment 2: %v", err)
+	}
+	list, err := s.ListComments(ctx, appID)
+	if err != nil || len(list) != 2 || list[0].ID != c2.ID {
+		t.Fatalf("list comments: %+v err=%v", list, err)
+	}
+	if err := s.DeleteComment(ctx, c1.ID); err != nil {
+		t.Fatalf("delete comment: %v", err)
+	}
+	if err := s.DeleteComment(ctx, 99999); err != ErrNotFound {
+		t.Fatalf("expected ErrNotFound, got %v", err)
+	}
+}

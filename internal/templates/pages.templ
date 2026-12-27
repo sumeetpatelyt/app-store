@@ -124,18 +124,19 @@ templ Grid(apps []store.App, isAdmin bool, isFiltered bool) {
 		} else {
 			if !isFiltered {
 				<section class="featured-card glass-card" aria-label="Featured app">
+					<a class="card-hit" href={ appHref(apps[0].PackageName) } aria-label={ "Open " + apps[0].Label }></a>
 					<div class="featured-body">
 						<span class="featured-badge">Latest Release</span>
 						<div class="featured-row">
-							<a href={ appHref(apps[0].PackageName) } tabindex="-1" aria-hidden="true">
+							<div class="featured-icon-wrap" aria-hidden="true">
 								if apps[0].IconPath != "" {
 									<img class="featured-icon" src={ iconSrc(apps[0].PackageName) } alt="" width="76" height="76"/>
 								} else {
 									<div class="featured-icon avatar" style={ "background:" + avatarGradient(apps[0].PackageName) }>{ initials(apps[0].Label) }</div>
 								}
-							</a>
+							</div>
 							<div class="featured-meta">
-								<h2 class="featured-title"><a href={ appHref(apps[0].PackageName) }>{ apps[0].Label }</a></h2>
+								<h2 class="featured-title">{ apps[0].Label }</h2>
 								<p class="featured-sub">{ apps[0].PackageName }</p>
 								<div class="chip-row">
 									if apps[0].LatestVersionName != "" {
@@ -149,7 +150,7 @@ templ Grid(apps []store.App, isAdmin bool, isFiltered bool) {
 									}
 								</div>
 							</div>
-							<a class="pill-btn pill-primary featured-cta" href={ appHref(apps[0].PackageName) } aria-label={ "Get " + apps[0].Label }>GET</a>
+							<a class="pill-btn pill-primary featured-cta card-top-cta" href={ appHref(apps[0].PackageName) } aria-label={ "Get " + apps[0].Label }>GET</a>
 						</div>
 						if apps[0].Description != "" {
 							<p class="featured-desc">{ apps[0].Description }</p>
@@ -164,15 +165,16 @@ templ Grid(apps []store.App, isAdmin bool, isFiltered bool) {
 			<ul class="app-grid">
 				for _, a := range apps {
 					<li class="app-card glass-card">
-						<a class="app-card-icon-link" href={ appHref(a.PackageName) } tabindex="-1" aria-hidden="true">
+						<a class="card-hit" href={ appHref(a.PackageName) } aria-label={ "Open " + a.Label }></a>
+						<div class="app-card-icon-link" aria-hidden="true">
 							if a.IconPath != "" {
 								<img class="app-icon" src={ iconSrc(a.PackageName) } alt="" loading="lazy" width="60" height="60"/>
 							} else {
 								<div class="app-icon avatar" style={ "background:" + avatarGradient(a.PackageName) }>{ initials(a.Label) }</div>
 							}
-						</a>
+						</div>
 						<div class="app-card-info">
-							<a class="app-card-name" href={ appHref(a.PackageName) }>{ a.Label }</a>
+							<span class="app-card-name">{ a.Label }</span>
 							<p class="app-card-sub">{ a.PackageName }</p>
 							<p class="app-card-meta">
 								if a.LatestVersionName != "" {
@@ -183,7 +185,7 @@ templ Grid(apps []store.App, isAdmin bool, isFiltered bool) {
 								}
 							</p>
 						</div>
-						<a class="pill-btn pill-get" href={ appHref(a.PackageName) } aria-label={ "Get " + a.Label }>GET</a>
+						<a class="pill-btn pill-get card-top-cta" href={ appHref(a.PackageName) } aria-label={ "Get " + a.Label }>GET</a>
 					</li>
 				}
 			</ul>
@@ -192,7 +194,7 @@ templ Grid(apps []store.App, isAdmin bool, isFiltered bool) {
 }
 
 // Detail — iOS App Store glass app detail page.
-templ Detail(app store.App, versions []store.Version, isAdmin bool) {
+templ Detail(app store.App, versions []store.Version, comments []store.Comment, isAdmin bool) {
 	@Layout(app.Label, isAdmin) {
 		<div class="page-wrap detail-wrap">
 			<a class="back-link" href="/">
@@ -355,8 +357,85 @@ templ Detail(app store.App, versions []store.Version, isAdmin bool) {
 					}
 				</dl>
 			</section>
+
+			@CommentsSection(app.PackageName, comments, isAdmin, "", false)
 		</div>
 	}
+}
+
+// CommentsSection — HTMX-swappable user feedback & issue reporting section.
+// Stored IP addresses are rendered strictly for authenticated admins.
+templ CommentsSection(pkg string, comments []store.Comment, isAdmin bool, notice string, isErr bool) {
+	<section id="comments-section" class="glass-card detail-section comments-section">
+		<div class="section-bar">
+			<h2 class="section-heading">Feedback &amp; Issues</h2>
+			<span class="section-count">{ fmt.Sprintf("%d", len(comments)) }</span>
+		</div>
+
+		if notice != "" {
+			<div class={ "alert", templ.KV("alert-success", !isErr), templ.KV("alert-error", isErr) } role="status">
+				<span>{ notice }</span>
+			</div>
+		}
+
+		<form
+			class="comment-form"
+			hx-post={ templ.SafeURL("/app/" + pkg + "/comment") }
+			hx-target="#comments-section"
+			hx-swap="outerHTML"
+			hx-indicator="#comment-spin"
+		>
+			<div class="field-group">
+				<label class="field-label" for="comment-author">Name <span class="optional">(optional)</span></label>
+				<input class="field-input" id="comment-author" type="text" name="author" maxlength="80" placeholder="Anonymous"/>
+			</div>
+			<div class="field-group">
+				<label class="field-label" for="comment-body">Comment or issue report</label>
+				<textarea class="field-input" id="comment-body" name="body" rows="3" maxlength="1000" required="required" placeholder="Share feedback, device info, or any issue you noticed…"></textarea>
+			</div>
+			<div class="comment-form-footer">
+				<span class="comment-hint">Your IP is recorded when submitting for spam prevention.</span>
+				<button class="pill-btn pill-primary pill-sm" type="submit">
+					<span id="comment-spin" class="htmx-indicator btn-spin" aria-hidden="true"></span>
+					<span>Post Comment</span>
+				</button>
+			</div>
+		</form>
+
+		if len(comments) == 0 {
+			<p class="muted-note comment-empty">No comments yet. Be the first to share feedback or report an issue.</p>
+		} else {
+			<ul class="comment-list">
+				for _, c := range comments {
+					<li class="comment-item">
+						<div class="comment-avatar" aria-hidden="true">{ initials(c.Author) }</div>
+						<div class="comment-content">
+							<div class="comment-meta">
+								<span class="comment-author">{ c.Author }</span>
+								<span class="comment-date">{ fmtDate(c.CreatedAt) }</span>
+								if isAdmin && c.IPAddress != "" {
+									<span class="meta-chip comment-ip" title="Recorded sender IP">{ c.IPAddress }</span>
+								}
+							</div>
+							<p class="comment-body">{ c.Body }</p>
+							if isAdmin {
+								<div class="comment-actions">
+									<button
+										type="button"
+										class="pill-btn pill-danger pill-xs"
+										hx-delete={ templ.SafeURL(fmt.Sprintf("/hattna/comment/%d", c.ID)) }
+										hx-confirm="Delete this comment?"
+										hx-target="closest li"
+										hx-swap="delete swap:220ms"
+									>Delete</button>
+								</div>
+							}
+						</div>
+					</li>
+				}
+			</ul>
+		}
+	</section>
 }
 
 // DownloadButton renders an Alpine widget with live SSE progress updates.
@@ -638,7 +717,17 @@ templ AdminDashboardBody(view AdminView) {
 								</span>
 							</div>
 
-							<div class="admin-app-drawer" x-show="open" x-cloak>
+							<div
+								class="admin-app-drawer"
+								x-show="open"
+								x-cloak
+								x-transition:enter="drawer-enter"
+								x-transition:enter-start="drawer-enter-start"
+								x-transition:enter-end="drawer-enter-end"
+								x-transition:leave="drawer-leave"
+								x-transition:leave-start="drawer-enter-end"
+								x-transition:leave-end="drawer-enter-start"
+							>
 								<div class="seg-tabs" role="tablist">
 									<button type="button" class="seg-tab" x-bind:class="tab === 'versions' ? 'seg-tab active' : 'seg-tab'" x-on:click="tab='versions'">Versions</button>
 									<button type="button" class="seg-tab" x-bind:class="tab === 'edit' ? 'seg-tab active' : 'seg-tab'" x-on:click="tab='edit'">Edit &amp; Icon</button>

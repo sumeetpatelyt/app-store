@@ -66,6 +66,16 @@ type Pruned struct {
 	FilePath string
 }
 
+// Comment is a visitor feedback entry on an app detail page.
+type Comment struct {
+	ID        int64
+	AppID     int64
+	Author    string
+	Body      string
+	IPAddress string
+	CreatedAt time.Time
+}
+
 // Store wraps the SQLite database.
 type Store struct {
 	db *sql.DB
@@ -93,6 +103,15 @@ CREATE TABLE IF NOT EXISTS versions (
 	UNIQUE(app_id, version_code)
 );
 CREATE INDEX IF NOT EXISTS idx_versions_app ON versions(app_id);
+CREATE TABLE IF NOT EXISTS comments (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	app_id     INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
+	author     TEXT NOT NULL DEFAULT '',
+	body       TEXT NOT NULL,
+	ip_address TEXT NOT NULL DEFAULT '',
+	created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_comments_app ON comments(app_id, id DESC);
 `
 
 // Open opens (creating if needed) the SQLite database at path and applies migrations.
@@ -484,4 +503,60 @@ FROM versions WHERE id = ?`, id).Scan(&v.ID, &v.AppID, &v.VersionName, &v.Versio
 		return v, err
 	}
 	return v, tx.Commit()
+}
+
+// AddComment inserts a visitor comment for an app and returns the stored row.
+func (s *Store) AddComment(ctx context.Context, c Comment) (Comment, error) {
+	c.Author = strings.TrimSpace(c.Author)
+	if c.Author == "" {
+		c.Author = "Anonymous"
+	}
+	c.Body = strings.TrimSpace(c.Body)
+	if c.Body == "" {
+		return Comment{}, errors.New("store: comment body required")
+	}
+	var created string
+	err := s.db.QueryRowContext(ctx, `
+INSERT INTO comments (app_id, author, body, ip_address)
+VALUES (?, ?, ?, ?)
+RETURNING id, created_at`, c.AppID, c.Author, c.Body, c.IPAddress).Scan(&c.ID, &created)
+	if err != nil {
+		return Comment{}, err
+	}
+	c.CreatedAt, _ = time.Parse("2006-01-02 15:04:05", strings.TrimSpace(created))
+	return c, nil
+}
+
+// ListComments returns comments for an app newest first.
+func (s *Store) ListComments(ctx context.Context, appID int64) ([]Comment, error) {
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id, app_id, author, body, ip_address, created_at
+FROM comments WHERE app_id = ? ORDER BY id DESC`, appID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Comment
+	for rows.Next() {
+		var c Comment
+		var created string
+		if err := rows.Scan(&c.ID, &c.AppID, &c.Author, &c.Body, &c.IPAddress, &created); err != nil {
+			return nil, err
+		}
+		c.CreatedAt, _ = time.Parse("2006-01-02 15:04:05", strings.TrimSpace(created))
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// DeleteComment removes a single comment by id.
+func (s *Store) DeleteComment(ctx context.Context, id int64) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM comments WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }

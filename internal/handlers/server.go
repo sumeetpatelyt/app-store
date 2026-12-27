@@ -12,12 +12,14 @@ import (
 	"image/png"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	_ "golang.org/x/image/webp"
@@ -68,6 +70,8 @@ type Server struct {
 	BucketName  string
 	Parse       func(string) (apkparse.Info, error)
 	logger      *log.Logger
+	commentMu   sync.Mutex
+	commentSeen map[string]time.Time
 }
 
 // New builds a Server from configuration.
@@ -146,6 +150,7 @@ func New(cfg Config) (*Server, error) {
 		BucketName:  bucketName,
 		Parse:       apkparse.Parse,
 		logger:      logger,
+		commentSeen: make(map[string]time.Time),
 	}, nil
 }
 
@@ -159,6 +164,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /{$}", s.handleIndex)
 	mux.HandleFunc("GET /apps", s.handleAppsFragment)
 	mux.HandleFunc("GET /app/{package}", s.handleDetail)
+	mux.HandleFunc("POST /app/{package}/comment", s.handleAddComment)
 	mux.HandleFunc("GET /icon/{package}", s.handleIcon)
 	mux.HandleFunc("GET /download/{id}", s.handleDownload)
 	mux.HandleFunc("GET /progress/{dlid}", s.handleProgressSSE)
@@ -175,6 +181,7 @@ func (s *Server) Routes() http.Handler {
 		mux.HandleFunc("POST "+prefix+"/app/{id}/icon", s.Auth.RequireAdmin(s.handleUploadIcon))
 		mux.HandleFunc("DELETE "+prefix+"/app/{id}", s.Auth.RequireAdmin(s.handleDeleteApp))
 		mux.HandleFunc("DELETE "+prefix+"/version/{id}", s.Auth.RequireAdmin(s.handleDeleteVersion))
+		mux.HandleFunc("DELETE "+prefix+"/comment/{id}", s.Auth.RequireAdmin(s.handleDeleteComment))
 	}
 
 	if sub, err := appstore.Static(); err == nil {
@@ -239,9 +246,135 @@ func (s *Server) handleDetail(w http.ResponseWriter, r *http.Request) {
 		renderErr(w, http.StatusInternalServerError, "versions failed")
 		return
 	}
-	if err := templates.Detail(app, versions, s.Auth.IsAdmin(r)).Render(r.Context(), w); err != nil {
+	comments, err := s.Store.ListComments(r.Context(), app.ID)
+	if err != nil {
+		s.logger.Printf("comments for %s: %v", pkg, err)
+		comments = nil
+	}
+	if err := templates.Detail(app, versions, comments, s.Auth.IsAdmin(r)).Render(r.Context(), w); err != nil {
 		s.logger.Printf("render detail: %v", err)
 	}
+}
+
+// clientIP extracts the visitor's IP address behind nginx reverse proxy.
+func clientIP(r *http.Request) string {
+	if ip := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); ip != "" {
+		return ip
+	}
+	if ip := strings.TrimSpace(r.Header.Get("X-Real-IP")); ip != "" {
+		return ip
+	}
+	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+		parts := strings.Split(xff, ",")
+		if ip := strings.TrimSpace(parts[0]); ip != "" {
+			return ip
+		}
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err == nil && host != "" {
+		return host
+	}
+	return strings.TrimSpace(r.RemoteAddr)
+}
+
+func (s *Server) allowComment(ip string) bool {
+	if ip == "" {
+		return true
+	}
+	now := time.Now()
+	s.commentMu.Lock()
+	defer s.commentMu.Unlock()
+	if s.commentSeen == nil {
+		s.commentSeen = make(map[string]time.Time)
+	}
+	// Light periodic cleanup so the map stays small.
+	if len(s.commentSeen) > 512 {
+		cutoff := now.Add(-1 * time.Minute)
+		for k, t := range s.commentSeen {
+			if t.Before(cutoff) {
+				delete(s.commentSeen, k)
+			}
+		}
+	}
+	if last, ok := s.commentSeen[ip]; ok && now.Sub(last) < 3*time.Second {
+		return false
+	}
+	s.commentSeen[ip] = now
+	return true
+}
+
+func (s *Server) handleAddComment(w http.ResponseWriter, r *http.Request) {
+	pkg := r.PathValue("package")
+	app, err := s.Store.GetApp(r.Context(), pkg)
+	if errors.Is(err, store.ErrNotFound) {
+		renderErr(w, http.StatusNotFound, "app not found")
+		return
+	} else if err != nil {
+		renderErr(w, http.StatusInternalServerError, "lookup failed")
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		renderErr(w, http.StatusBadRequest, "bad form")
+		return
+	}
+	author := strings.TrimSpace(r.PostFormValue("author"))
+	if len(author) > 80 {
+		author = author[:80]
+	}
+	body := strings.TrimSpace(r.PostFormValue("body"))
+	isAdmin := s.Auth.IsAdmin(r)
+	renderComments := func(notice string, isErr bool) {
+		comments, cerr := s.Store.ListComments(r.Context(), app.ID)
+		if cerr != nil {
+			s.logger.Printf("list comments for %s: %v", pkg, cerr)
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		if err := templates.CommentsSection(app.PackageName, comments, isAdmin, notice, isErr).Render(r.Context(), w); err != nil {
+			s.logger.Printf("render comments: %v", err)
+		}
+	}
+	if body == "" {
+		renderComments("Please write a comment before sending.", true)
+		return
+	}
+	if len([]rune(body)) > 1000 {
+		renderComments("Comment must be 1000 characters or fewer.", true)
+		return
+	}
+	ip := clientIP(r)
+	if !isAdmin && !s.allowComment(ip) {
+		renderComments("Please wait a moment before posting another comment.", true)
+		return
+	}
+	if _, err := s.Store.AddComment(r.Context(), store.Comment{
+		AppID:     app.ID,
+		Author:    author,
+		Body:      body,
+		IPAddress: ip,
+	}); err != nil {
+		s.logger.Printf("add comment for %s: %v", pkg, err)
+		renderComments("Could not save comment. Please try again.", true)
+		return
+	}
+	s.logger.Printf("comment posted on %s from %s", pkg, ip)
+	renderComments("Comment posted. Thanks for the feedback!", false)
+}
+
+func (s *Server) handleDeleteComment(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		renderErr(w, http.StatusBadRequest, "bad comment id")
+		return
+	}
+	if err := s.Store.DeleteComment(r.Context(), id); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			renderErr(w, http.StatusNotFound, "comment not found")
+			return
+		}
+		renderErr(w, http.StatusInternalServerError, "delete comment failed")
+		return
+	}
+	w.WriteHeader(http.StatusOK)
 }
 
 func (s *Server) handleIcon(w http.ResponseWriter, r *http.Request) {
