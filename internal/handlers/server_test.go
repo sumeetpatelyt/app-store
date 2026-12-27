@@ -2,6 +2,9 @@ package handlers
 
 import (
 	"bytes"
+	"image"
+	"image/color"
+	"image/png"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -13,8 +16,8 @@ import (
 	"testing"
 
 	"github.com/sumeetpatelyt/app-store/internal/apkparse"
-	"github.com/sumeetpatelyt/app-store/internal/store"
 	"github.com/sumeetpatelyt/app-store/internal/storage"
+	"github.com/sumeetpatelyt/app-store/internal/store"
 )
 
 // newTestServer builds a Server over temp dirs with a stub APK parser so the
@@ -290,5 +293,74 @@ func TestStorageBackendSelection(t *testing.T) {
 		SessionSecret:  "secret",
 	}); err == nil {
 		t.Fatal("expected error for unknown STORAGE_BACKEND")
+	}
+}
+
+func TestAdminManageEditIconAndDeleteApp(t *testing.T) {
+	srv := newTestServer(t)
+	h := srv.Routes()
+	cookie := "kstore_admin=" + login(t, h)
+	ctx := t.Context()
+
+	appID, err := srv.Store.UpsertApp(ctx, store.App{PackageName: "com.test.mgr", Label: "OrigLabel", Description: "old"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	apkTmp := filepath.Join(t.TempDir(), "x.apk")
+	os.WriteFile(apkTmp, []byte("PK\x03\x04demo"), 0o644)
+	rel, err := srv.Files.Save(apkTmp, "com.test.mgr", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.Store.AddVersion(ctx, store.Version{AppID: appID, VersionCode: 1, VersionName: "1.0", SizeBytes: 8, FilePath: rel}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Admin console renders stats and managed app.
+	w := do(t, h, http.MethodGet, "/hattna", "", map[string]string{"Cookie": cookie})
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "OrigLabel") || !strings.Contains(w.Body.String(), "Manage Apps") {
+		t.Fatalf("admin dashboard missing expected content: code=%d", w.Code)
+	}
+
+	// Edit label & description.
+	w = do(t, h, http.MethodPost, "/hattna/app/"+strconv.FormatInt(appID, 10),
+		"label=NewLabel&description=Updated+desc",
+		map[string]string{"Cookie": cookie, "Content-Type": "application/x-www-form-urlencoded"})
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "NewLabel") {
+		t.Fatalf("update app failed: code=%d body=%s", w.Code, w.Body.String())
+	}
+	got, _ := srv.Store.GetAppByID(ctx, appID)
+	if got.Label != "NewLabel" || got.Description != "Updated desc" {
+		t.Fatalf("app not updated: %+v", got)
+	}
+
+	// Upload custom PNG icon.
+	img := image.NewNRGBA(image.Rect(0, 0, 16, 16))
+	img.Set(0, 0, color.NRGBA{R: 10, G: 132, B: 255, A: 255})
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, img); err != nil {
+		t.Fatal(err)
+	}
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	fw, _ := mw.CreateFormFile("icon", "icon.png")
+	fw.Write(pngBuf.Bytes())
+	mw.Close()
+	r := httptest.NewRequest(http.MethodPost, "/hattna/app/"+strconv.FormatInt(appID, 10)+"/icon", &body)
+	r.Header.Set("Content-Type", mw.FormDataContentType())
+	r.Header.Set("Cookie", cookie)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, r)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Updated icon") {
+		t.Fatalf("custom icon upload failed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Delete entire app.
+	w = do(t, h, http.MethodDelete, "/hattna/app/"+strconv.FormatInt(appID, 10), "", map[string]string{"Cookie": cookie})
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "No apps uploaded yet") {
+		t.Fatalf("delete app failed: code=%d body=%s", w.Code, w.Body.String())
+	}
+	if _, err := srv.Store.GetAppByID(ctx, appID); err != store.ErrNotFound {
+		t.Fatalf("deleted app still in DB: %v", err)
 	}
 }

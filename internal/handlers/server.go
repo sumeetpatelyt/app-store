@@ -3,9 +3,13 @@
 package handlers
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"image"
+	_ "image/jpeg"
+	"image/png"
 	"io"
 	"log"
 	"net/http"
@@ -16,17 +20,22 @@ import (
 	"strings"
 	"time"
 
+	_ "golang.org/x/image/webp"
+
 	appstore "github.com/sumeetpatelyt/app-store"
 	"github.com/sumeetpatelyt/app-store/internal/apkparse"
 	"github.com/sumeetpatelyt/app-store/internal/auth"
 	"github.com/sumeetpatelyt/app-store/internal/progress"
-	"github.com/sumeetpatelyt/app-store/internal/store"
 	"github.com/sumeetpatelyt/app-store/internal/storage"
+	"github.com/sumeetpatelyt/app-store/internal/store"
 	"github.com/sumeetpatelyt/app-store/internal/templates"
 )
 
 // maxUploadBytes bounds a single APK upload (nginx also enforces a limit).
 const maxUploadBytes = 4 << 30 // 4 GiB
+
+// maxIconBytes bounds a custom admin icon upload.
+const maxIconBytes = 2 << 20 // 2 MiB
 
 // Config carries environment-derived settings into the server.
 type Config struct {
@@ -50,13 +59,15 @@ type Config struct {
 // Server owns the runtime dependencies. Parse is injectable so tests exercise
 // the upload flow with a stub parser instead of a real APK.
 type Server struct {
-	Store    *store.Store
-	Files    storage.Backend  // may be *storage.Storage or *storage.R2
-	Auth     *auth.Auth
-	Progress *progress.Map
-	SiteURL  string
-	Parse    func(string) (apkparse.Info, error)
-	logger   *log.Logger
+	Store       *store.Store
+	Files       storage.Backend // may be *storage.Storage or *storage.R2
+	Auth        *auth.Auth
+	Progress    *progress.Map
+	SiteURL     string
+	BackendName string
+	BucketName  string
+	Parse       func(string) (apkparse.Info, error)
+	logger      *log.Logger
 }
 
 // New builds a Server from configuration.
@@ -84,6 +95,7 @@ func New(cfg Config) (*Server, error) {
 	}
 
 	var files storage.Backend
+	var bucketName string
 	switch backend {
 	case "r2":
 		r2, err := storage.NewR2(storage.R2Config{
@@ -99,6 +111,7 @@ func New(cfg Config) (*Server, error) {
 			return nil, fmt.Errorf("handlers: R2: %w", err)
 		}
 		files = r2
+		bucketName = cfg.R2Bucket
 		logger.Printf("storage backend: r2 (bucket=%s)", cfg.R2Bucket)
 	case "local":
 		fs, err := storage.New(cfg.APKDir)
@@ -107,6 +120,7 @@ func New(cfg Config) (*Server, error) {
 			return nil, err
 		}
 		files = fs
+		bucketName = filepath.Base(cfg.APKDir)
 		logger.Printf("storage backend: local (dir=%s)", cfg.APKDir)
 	default:
 		st.Close()
@@ -123,13 +137,15 @@ func New(cfg Config) (*Server, error) {
 		siteURL = "https://store.kaliya.tech"
 	}
 	return &Server{
-		Store:    st,
-		Files:    files,
-		Auth:     au,
-		Progress: progress.New(5 * time.Minute),
-		SiteURL:  siteURL,
-		Parse:    apkparse.Parse,
-		logger:   logger,
+		Store:       st,
+		Files:       files,
+		Auth:        au,
+		Progress:    progress.New(5 * time.Minute),
+		SiteURL:     siteURL,
+		BackendName: backend,
+		BucketName:  bucketName,
+		Parse:       apkparse.Parse,
+		logger:      logger,
 	}, nil
 }
 
@@ -147,20 +163,19 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /download/{id}", s.handleDownload)
 	mux.HandleFunc("GET /progress/{dlid}", s.handleProgressSSE)
 
-	mux.HandleFunc("GET /admin/login", s.handleLoginForm)
-	mux.HandleFunc("POST /admin/login", s.handleLoginPost)
-	mux.HandleFunc("POST /admin/logout", s.handleLogout)
-	mux.HandleFunc("GET /admin", s.Auth.RequireAdmin(s.handleAdmin))
-	mux.HandleFunc("POST /admin/upload", s.Auth.RequireAdmin(s.handleUpload))
-	mux.HandleFunc("DELETE /admin/version/{id}", s.Auth.RequireAdmin(s.handleDeleteVersion))
-
-	// /hattna is the secret admin route — not linked publicly.
-	mux.HandleFunc("GET /hattna/login", s.handleLoginForm)
-	mux.HandleFunc("POST /hattna/login", s.handleLoginPost)
-	mux.HandleFunc("POST /hattna/logout", s.handleLogout)
-	mux.HandleFunc("GET /hattna", s.Auth.RequireAdmin(s.handleAdmin))
-	mux.HandleFunc("POST /hattna/upload", s.Auth.RequireAdmin(s.handleUpload))
-	mux.HandleFunc("DELETE /hattna/version/{id}", s.Auth.RequireAdmin(s.handleDeleteVersion))
+	// Admin routes registered on both /admin and the secret /hattna prefix.
+	for _, prefix := range []string{"/admin", "/hattna"} {
+		mux.HandleFunc("GET "+prefix+"/login", s.handleLoginForm)
+		mux.HandleFunc("POST "+prefix+"/login", s.handleLoginPost)
+		mux.HandleFunc("POST "+prefix+"/logout", s.handleLogout)
+		mux.HandleFunc("GET "+prefix, s.Auth.RequireAdmin(s.handleAdmin))
+		mux.HandleFunc("GET "+prefix+"/apps", s.Auth.RequireAdmin(s.handleAdminApps))
+		mux.HandleFunc("POST "+prefix+"/upload", s.Auth.RequireAdmin(s.handleUpload))
+		mux.HandleFunc("POST "+prefix+"/app/{id}", s.Auth.RequireAdmin(s.handleUpdateApp))
+		mux.HandleFunc("POST "+prefix+"/app/{id}/icon", s.Auth.RequireAdmin(s.handleUploadIcon))
+		mux.HandleFunc("DELETE "+prefix+"/app/{id}", s.Auth.RequireAdmin(s.handleDeleteApp))
+		mux.HandleFunc("DELETE "+prefix+"/version/{id}", s.Auth.RequireAdmin(s.handleDeleteVersion))
+	}
 
 	if sub, err := appstore.Static(); err == nil {
 		mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(sub)))
@@ -193,14 +208,13 @@ func (s *Server) handleAppsFragment(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) renderListing(w http.ResponseWriter, r *http.Request, q string) {
-	apps, err := s.Store.ListApps(r.Context(), q)
+	apps, err := s.Store.ListPublicApps(r.Context(), q)
 	if err != nil {
 		renderErr(w, http.StatusInternalServerError, "listing failed")
 		return
 	}
 	if r.Header.Get("HX-Request") != "" && r.URL.Path == "/apps" {
-		// Search fragment swap: send only the grid.
-		if err := templates.Grid(apps, s.Auth.IsAdmin(r)).Render(r.Context(), w); err != nil {
+		if err := templates.Grid(apps, s.Auth.IsAdmin(r), q != "").Render(r.Context(), w); err != nil {
 			s.logger.Printf("render grid: %v", err)
 		}
 		return
@@ -236,7 +250,6 @@ func (s *Server) handleIcon(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	// For R2, redirect to the public URL — zero egress, no proxy.
 	if pub := s.Files.PublicURL(app.IconPath); pub != "" {
 		http.Redirect(w, r, pub, http.StatusFound)
 		return
@@ -269,12 +282,8 @@ func downloadFilename(label, pkg, versionName string) string {
 	return name + ".apk"
 }
 
-// maxProgressPerClient caps how many concurrent downloads a single client may
-// track (guards the progress map against trivial exhaustion attacks).
 const maxProgressPerClient = 10
 
-// countingWriter wraps an http.ResponseWriter and reports byte counts to the
-// progress map so the SSE endpoint can relay live progress.
 type countingWriter struct {
 	http.ResponseWriter
 	dlID string
@@ -289,8 +298,6 @@ func (cw *countingWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// validDLID ensures the download-ID path value is a UUID so we never build
-// file-system paths from it.
 var dlIDRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
@@ -310,19 +317,18 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 
 	name := downloadFilename(vd.AppLabel, vd.AppPackage, vd.VersionName)
 
-	// R2 path: redirect directly to the public R2 URL — browser downloads
-	// straight from R2 (unlimited free egress). Progress tracking is not
-	// available for R2 redirects; the Alpine widget falls back gracefully.
+	// R2 path: redirect directly to the public R2 URL (unlimited free egress).
 	if pub := s.Files.PublicURL(vd.FilePath); pub != "" {
-		if err := s.Store.IncrementDownload(r.Context(), id); err != nil {
-			s.logger.Printf("increment download for %d: %v", id, err)
+		if r.Method == http.MethodGet {
+			if err := s.Store.IncrementDownload(r.Context(), id); err != nil {
+				s.logger.Printf("increment download for %d: %v", id, err)
+			}
 		}
 		http.Redirect(w, r, pub, http.StatusFound)
 		return
 	}
 
-	// Local filesystem path: stream with http.ServeContent and optional
-	// progress tracking via the SSE endpoint.
+	// Local filesystem path: stream with http.ServeContent and optional SSE progress.
 	f, total, err := s.Files.Open(vd.FilePath)
 	if err != nil {
 		renderErr(w, http.StatusGone, "apk file missing")
@@ -330,11 +336,12 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	defer f.Close()
 
-	if err := s.Store.IncrementDownload(r.Context(), id); err != nil {
-		s.logger.Printf("increment download for %d: %v", id, err)
+	if r.Method == http.MethodGet && r.Header.Get("Range") == "" {
+		if err := s.Store.IncrementDownload(r.Context(), id); err != nil {
+			s.logger.Printf("increment download for %d: %v", id, err)
+		}
 	}
 
-	// Recover the ModTime for http.ServeContent by stat-ing the underlying file.
 	type stater interface{ Stat() (os.FileInfo, error) }
 	var modTime = time.Time{}
 	if sf, ok := f.(stater); ok {
@@ -352,7 +359,6 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 	dlID := r.URL.Query().Get("dlid")
 	if dlIDRe.MatchString(dlID) && s.Progress.Len() < maxProgressPerClient*100 {
 		if s.Progress.Create(dlID, total) {
-			// ReadSeeker is required by http.ServeContent; our local Open returns *os.File.
 			if rs, ok := f.(io.ReadSeeker); ok {
 				cw := &countingWriter{ResponseWriter: w, dlID: dlID, prog: s.Progress}
 				http.ServeContent(cw, r, name, modTime, rs)
@@ -368,14 +374,12 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleProgressSSE streams download progress for one dlid as Server-Sent Events.
 func (s *Server) handleProgressSSE(w http.ResponseWriter, r *http.Request) {
 	dlID := r.PathValue("dlid")
 	if !dlIDRe.MatchString(dlID) {
 		renderErr(w, http.StatusBadRequest, "invalid id")
 		return
 	}
-
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		renderErr(w, http.StatusInternalServerError, "streaming not supported")
@@ -384,7 +388,7 @@ func (s *Server) handleProgressSSE(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("X-Accel-Buffering", "no") // tells nginx not to buffer SSE
+	w.Header().Set("X-Accel-Buffering", "no")
 	w.Header().Set("Connection", "keep-alive")
 	w.WriteHeader(http.StatusOK)
 	flusher.Flush()
@@ -393,6 +397,7 @@ func (s *Server) handleProgressSSE(w http.ResponseWriter, r *http.Request) {
 	defer ticker.Stop()
 	staleLimit := 3 * time.Minute
 	lastProgress := time.Now()
+	started := time.Now()
 
 	for {
 		select {
@@ -401,6 +406,10 @@ func (s *Server) handleProgressSSE(w http.ResponseWriter, r *http.Request) {
 		case <-ticker.C:
 			e, ok := s.Progress.Get(dlID)
 			if !ok {
+				// Grace period for the download request to reach /download first.
+				if time.Since(started) < 2*time.Second {
+					continue
+				}
 				fmt.Fprintf(w, "event: done\ndata: notfound\n\n")
 				flusher.Flush()
 				return
@@ -428,6 +437,10 @@ func (s *Server) handleProgressSSE(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLoginForm(w http.ResponseWriter, r *http.Request) {
+	if s.Auth.IsAdmin(r) {
+		http.Redirect(w, r, "/hattna", http.StatusSeeOther)
+		return
+	}
 	if err := templates.Login("").Render(r.Context(), w); err != nil {
 		s.logger.Printf("render login: %v", err)
 	}
@@ -454,10 +467,180 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
+func (s *Server) buildAdminView(ctx context.Context, notice string, noticeErr bool) (templates.AdminView, error) {
+	stats, err := s.Store.GetStats(ctx)
+	if err != nil {
+		return templates.AdminView{}, err
+	}
+	apps, err := s.Store.ListApps(ctx, "")
+	if err != nil {
+		return templates.AdminView{}, err
+	}
+	items := make([]templates.AdminApp, 0, len(apps))
+	for _, a := range apps {
+		vs, err := s.Store.ListVersions(ctx, a.ID)
+		if err != nil {
+			return templates.AdminView{}, err
+		}
+		items = append(items, templates.AdminApp{App: a, Versions: vs})
+	}
+	return templates.AdminView{
+		Stats:       stats,
+		Apps:        items,
+		BackendName: s.BackendName,
+		BucketName:  s.BucketName,
+		Notice:      notice,
+		NoticeErr:   noticeErr,
+	}, nil
+}
+
 func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
-	if err := templates.Admin().Render(r.Context(), w); err != nil {
+	view, err := s.buildAdminView(r.Context(), "", false)
+	if err != nil {
+		s.logger.Printf("build admin view: %v", err)
+		renderErr(w, http.StatusInternalServerError, "admin dashboard failed")
+		return
+	}
+	if err := templates.Admin(view).Render(r.Context(), w); err != nil {
 		s.logger.Printf("render admin: %v", err)
 	}
+}
+
+func (s *Server) handleAdminApps(w http.ResponseWriter, r *http.Request) {
+	view, err := s.buildAdminView(r.Context(), "", false)
+	if err != nil {
+		s.logger.Printf("build admin apps: %v", err)
+		renderErr(w, http.StatusInternalServerError, "failed to load apps")
+		return
+	}
+	if err := templates.AdminDashboardBody(view).Render(r.Context(), w); err != nil {
+		s.logger.Printf("render admin apps: %v", err)
+	}
+}
+
+func (s *Server) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		renderErr(w, http.StatusBadRequest, "bad app id")
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		renderErr(w, http.StatusBadRequest, "bad form")
+		return
+	}
+	label := strings.TrimSpace(r.PostFormValue("label"))
+	desc := strings.TrimSpace(r.PostFormValue("description"))
+	if err := s.Store.UpdateAppMeta(r.Context(), id, label, desc); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			renderErr(w, http.StatusNotFound, "app not found")
+			return
+		}
+		renderErr(w, http.StatusInternalServerError, "update failed")
+		return
+	}
+	view, err := s.buildAdminView(r.Context(), "App details updated.", false)
+	if err != nil {
+		renderErr(w, http.StatusInternalServerError, "reload failed")
+		return
+	}
+	if err := templates.AdminDashboardBody(view).Render(r.Context(), w); err != nil {
+		s.logger.Printf("render admin after update: %v", err)
+	}
+}
+
+func (s *Server) handleUploadIcon(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		renderErr(w, http.StatusBadRequest, "bad app id")
+		return
+	}
+	app, err := s.Store.GetAppByID(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		renderErr(w, http.StatusNotFound, "app not found")
+		return
+	} else if err != nil {
+		renderErr(w, http.StatusInternalServerError, "lookup failed")
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxIconBytes+64<<10)
+	if err := r.ParseMultipartForm(maxIconBytes + 64<<10); err != nil {
+		view, _ := s.buildAdminView(r.Context(), "Icon must be under 2 MB.", true)
+		templates.AdminDashboardBody(view).Render(r.Context(), w)
+		return
+	}
+	f, _, err := r.FormFile("icon")
+	if err != nil {
+		view, _ := s.buildAdminView(r.Context(), "Missing icon file.", true)
+		templates.AdminDashboardBody(view).Render(r.Context(), w)
+		return
+	}
+	defer f.Close()
+
+	raw, err := io.ReadAll(io.LimitReader(f, maxIconBytes+1))
+	if err != nil || int64(len(raw)) > maxIconBytes {
+		view, _ := s.buildAdminView(r.Context(), "Icon file exceeds 2 MB limit.", true)
+		templates.AdminDashboardBody(view).Render(r.Context(), w)
+		return
+	}
+	img, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		view, _ := s.buildAdminView(r.Context(), "Unsupported image format (use PNG, JPEG, or WebP).", true)
+		templates.AdminDashboardBody(view).Render(r.Context(), w)
+		return
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		view, _ := s.buildAdminView(r.Context(), "Could not encode icon as PNG.", true)
+		templates.AdminDashboardBody(view).Render(r.Context(), w)
+		return
+	}
+	iconKey, err := s.Files.SaveIcon(app.PackageName, buf.Bytes())
+	if err != nil {
+		s.logger.Printf("custom icon save for %s: %v", app.PackageName, err)
+		view, _ := s.buildAdminView(r.Context(), "Failed to store icon.", true)
+		templates.AdminDashboardBody(view).Render(r.Context(), w)
+		return
+	}
+	if err := s.Store.SetAppIcon(r.Context(), id, iconKey); err != nil {
+		s.logger.Printf("custom icon db update for %s: %v", app.PackageName, err)
+		view, _ := s.buildAdminView(r.Context(), "Failed to update icon record.", true)
+		templates.AdminDashboardBody(view).Render(r.Context(), w)
+		return
+	}
+	view, err := s.buildAdminView(r.Context(), "Updated icon for "+app.Label+".", false)
+	if err != nil {
+		renderErr(w, http.StatusInternalServerError, "reload failed")
+		return
+	}
+	templates.AdminDashboardBody(view).Render(r.Context(), w)
+}
+
+func (s *Server) handleDeleteApp(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		renderErr(w, http.StatusBadRequest, "bad app id")
+		return
+	}
+	keys, err := s.Store.DeleteApp(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		renderErr(w, http.StatusNotFound, "app not found")
+		return
+	} else if err != nil {
+		renderErr(w, http.StatusInternalServerError, "delete app failed")
+		return
+	}
+	for _, k := range keys {
+		if err := s.Files.Delete(k); err != nil {
+			s.logger.Printf("delete app file %s: %v", k, err)
+		}
+	}
+	view, err := s.buildAdminView(r.Context(), "App and all its versions deleted.", false)
+	if err != nil {
+		renderErr(w, http.StatusInternalServerError, "reload failed")
+		return
+	}
+	templates.AdminDashboardBody(view).Render(r.Context(), w)
 }
 
 // handleUpload receives the multipart APK, parses it, persists file + rows in
@@ -482,6 +665,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		os.Remove(tmpPath)
 	}()
 
+	customLabel := ""
 	description := ""
 	haveAPK := false
 	for {
@@ -505,6 +689,11 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 				renderErr(w, http.StatusBadRequest, "upload read failed")
 				return
 			}
+		case "label":
+			b, err := io.ReadAll(io.LimitReader(part, 256))
+			if err == nil {
+				customLabel = strings.TrimSpace(string(b))
+			}
 		case "description":
 			b, err := io.ReadAll(io.LimitReader(part, 8<<10))
 			if err == nil {
@@ -524,6 +713,9 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		renderErr(w, http.StatusBadRequest, "could not parse APK: "+err.Error())
 		return
 	}
+	if customLabel != "" {
+		info.Label = customLabel
+	}
 
 	apkRel, err := s.Files.Save(tmpPath, info.Package, info.VersionCode)
 	if err != nil {
@@ -531,13 +723,12 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		renderErr(w, http.StatusInternalServerError, "storing apk failed")
 		return
 	}
-	// Save() moved or uploaded the temp file; the deferred remove now no-ops harmlessly.
 
 	ctx := context.Background()
 	appID, err := s.Store.UpsertApp(ctx, store.App{
 		PackageName: info.Package,
 		Label:       info.Label,
-		IconPath:    "", // set below when an icon exists
+		IconPath:    "",
 		Description: description,
 	})
 	if err != nil {
@@ -545,13 +736,15 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		renderErr(w, http.StatusInternalServerError, "saving app failed")
 		return
 	}
-	if len(info.IconPNG) > 0 {
+	hasIcon := len(info.IconPNG) > 0
+	if hasIcon {
 		iconRel, err := s.Files.SaveIcon(info.Package, info.IconPNG)
 		if err == nil {
 			if _, uerr := s.Store.UpsertApp(ctx, store.App{PackageName: info.Package, IconPath: iconRel}); uerr != nil {
 				s.logger.Printf("icon db update for %s: %v", info.Package, uerr)
 			}
 		} else {
+			hasIcon = false
 			s.logger.Printf("icon save for %s: %v", info.Package, err)
 		}
 	}
@@ -580,8 +773,9 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	w.Header().Set("HX-Trigger", "appsChanged")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := templates.UploadResult(info.Label, info.VersionName, info.Package).Render(r.Context(), w); err != nil {
+	if err := templates.UploadResult(info.Label, info.VersionName, info.Package, hasIcon).Render(r.Context(), w); err != nil {
 		s.logger.Printf("render upload result: %v", err)
 	}
 }
@@ -603,5 +797,6 @@ func (s *Server) handleDeleteVersion(w http.ResponseWriter, r *http.Request) {
 	if err := s.Files.Delete(v.FilePath); err != nil {
 		s.logger.Printf("delete file for version %d: %v", id, err)
 	}
+	w.Header().Set("HX-Trigger", "appsChanged")
 	w.WriteHeader(http.StatusOK)
 }

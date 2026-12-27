@@ -1,14 +1,14 @@
 package templates
 
-// Layout — translucent blurred top bar, safe-area insets, viewport-fit=cover.
-// No "Admin" link is shown publicly; admin access is via /hattna directly.
+// Layout — iOS App Store-inspired dark liquid-glass shell.
+// No "Admin" link is ever exposed publicly; admin access is via /hattna.
 templ Layout(title string, isAdmin bool) {
 	<!DOCTYPE html>
 	<html lang="en">
 		<head>
 			<meta charset="utf-8"/>
 			<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"/>
-			<meta name="theme-color" content="#0d1117"/>
+			<meta name="theme-color" content="#06090f"/>
 			<title>{ title } · Kaliya Store</title>
 			<link rel="stylesheet" href="/static/app.css"/>
 			<link rel="icon" type="image/png" href="/static/logo.png"/>
@@ -16,15 +16,23 @@ templ Layout(title string, isAdmin bool) {
 			<script defer src="/static/alpine.min.js"></script>
 		</head>
 		<body>
+			<div class="aurora" aria-hidden="true">
+				<span class="aurora-blob aurora-a"></span>
+				<span class="aurora-blob aurora-b"></span>
+				<span class="aurora-blob aurora-c"></span>
+			</div>
 			<header class="topbar" role="banner">
 				<div class="topbar-inner">
 					<a class="brand" href="/">
-						<img class="brand-logo" src="/static/logo.png" alt="Kaliya Store" width="30" height="30"/>
+						<img class="brand-logo" src="/static/logo.png" alt="Kaliya Store" width="32" height="32"/>
 						<span class="brand-name">Kaliya Store</span>
 					</a>
 					if isAdmin {
 						<nav class="topbar-nav" aria-label="Admin navigation">
-							<a class="nav-btn" href="/hattna">Upload</a>
+							<a class="nav-pill" href="/hattna">
+								<svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M5 4a2 2 0 012-2h6a2 2 0 012 2v1h1a2 2 0 012 2v7a2 2 0 01-2 2H4a2 2 0 01-2-2V7a2 2 0 012-2h1V4zm2 0v1h6V4H7zm3 4a1 1 0 00-1 1v1H8a1 1 0 100 2h1v1a1 1 0 102 0v-1h1a1 1 0 100-2h-1V9a1 1 0 00-1-1z"/></svg>
+								<span>Console</span>
+							</a>
 						</nav>
 					}
 				</div>
@@ -33,18 +41,18 @@ templ Layout(title string, isAdmin bool) {
 				{ children... }
 			</main>
 			if isAdmin {
-				<nav class="bottom-bar" aria-label="Quick navigation">
-					<a class="bb-item" href="/">
-						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+				<nav class="tab-dock" aria-label="Quick navigation">
+					<a class="tab-item" href="/">
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg>
 						<span>Apps</span>
 					</a>
-					<a class="bb-item" href="/" x-on:click.prevent="document.getElementById('search')?.focus()">
-						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L20 20"/></svg>
+					<a class="tab-item" href="/" x-on:click.prevent="var s=document.getElementById('search');if(s){s.focus();s.scrollIntoView({behavior:'smooth',block:'center'});}else{window.location='/';}">
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L20 20"/></svg>
 						<span>Search</span>
 					</a>
-					<a class="bb-item bb-upload" href="/hattna">
-						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"/></svg>
-						<span>Upload</span>
+					<a class="tab-item tab-accent" href="/hattna">
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"/></svg>
+						<span>Admin</span>
 					</a>
 				</nav>
 			}

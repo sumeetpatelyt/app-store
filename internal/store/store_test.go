@@ -159,3 +159,55 @@ func TestDownloadCounterAndVersionGet(t *testing.T) {
 		t.Fatalf("want ErrNotFound after delete, got %v", err)
 	}
 }
+
+func TestAdminStatsUpdateAndDeleteApp(t *testing.T) {
+	s := openTemp(t)
+	ctx := t.Context()
+
+	id, err := s.UpsertApp(ctx, App{PackageName: "com.example.full", Label: "Full", Description: "old", IconPath: "com.example.full/icon.png"})
+	if err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+	emptyID, _ := s.UpsertApp(ctx, App{PackageName: "com.example.empty", Label: "Empty"})
+	vid, err := s.AddVersion(ctx, Version{AppID: id, VersionCode: 10, VersionName: "1.0", SizeBytes: 1024, FilePath: "com.example.full/10.apk"})
+	if err != nil {
+		t.Fatalf("add version: %v", err)
+	}
+	_ = s.IncrementDownload(ctx, vid)
+
+	pub, err := s.ListPublicApps(ctx, "")
+	if err != nil || len(pub) != 1 || pub[0].ID != id {
+		t.Fatalf("ListPublicApps should hide empty app: pub=%+v err=%v", pub, err)
+	}
+	all, err := s.ListApps(ctx, "")
+	if err != nil || len(all) != 2 {
+		t.Fatalf("ListApps should include empty app: all=%+v err=%v", all, err)
+	}
+
+	st, err := s.GetStats(ctx)
+	if err != nil || st.TotalApps != 2 || st.TotalVersions != 1 || st.TotalDownloads != 1 || st.TotalSizeBytes != 1024 {
+		t.Fatalf("stats mismatch: %+v err=%v", st, err)
+	}
+
+	if err := s.UpdateAppMeta(ctx, id, "Renamed", ""); err != nil {
+		t.Fatalf("update meta: %v", err)
+	}
+	got, err := s.GetAppByID(ctx, id)
+	if err != nil || got.Label != "Renamed" || got.Description != "" {
+		t.Fatalf("updated app mismatch: %+v err=%v", got, err)
+	}
+	if err := s.SetAppIcon(ctx, emptyID, "com.example.empty/icon.png"); err != nil {
+		t.Fatalf("set icon: %v", err)
+	}
+
+	keys, err := s.DeleteApp(ctx, id)
+	if err != nil {
+		t.Fatalf("delete app: %v", err)
+	}
+	if len(keys) != 2 {
+		t.Fatalf("expected apk + icon keys, got %+v", keys)
+	}
+	if _, err := s.GetAppByID(ctx, id); err != ErrNotFound {
+		t.Fatalf("deleted app still exists: %v", err)
+	}
+}

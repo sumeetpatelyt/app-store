@@ -28,6 +28,16 @@ type App struct {
 	LatestVersionName string
 	LatestVersionCode int64
 	TotalDownloads    int64
+	VersionCount      int
+	TotalSizeBytes    int64
+}
+
+// Stats summarizes the store for the admin dashboard.
+type Stats struct {
+	TotalApps      int
+	TotalVersions  int
+	TotalDownloads int64
+	TotalSizeBytes int64
 }
 
 // Version is one stored APK build of an app.
@@ -177,14 +187,16 @@ const appSelect = `
 SELECT a.id, a.package_name, a.label, a.icon_path, a.description, a.created_at,
 	COALESCE((SELECT v.version_name FROM versions v WHERE v.app_id = a.id ORDER BY v.version_code DESC, v.id DESC LIMIT 1), '') AS latest_version_name,
 	COALESCE((SELECT v.version_code FROM versions v WHERE v.app_id = a.id ORDER BY v.version_code DESC, v.id DESC LIMIT 1), 0) AS latest_version_code,
-	COALESCE((SELECT SUM(v.downloads) FROM versions v WHERE v.app_id = a.id), 0) AS total_downloads
+	COALESCE((SELECT SUM(v.downloads) FROM versions v WHERE v.app_id = a.id), 0) AS total_downloads,
+	(SELECT COUNT(*) FROM versions v WHERE v.app_id = a.id) AS version_count,
+	COALESCE((SELECT SUM(v.size_bytes) FROM versions v WHERE v.app_id = a.id), 0) AS total_size_bytes
 FROM apps a `
 
 func scanApp(row interface{ Scan(...any) error }) (App, error) {
 	var a App
 	var created string
 	err := row.Scan(&a.ID, &a.PackageName, &a.Label, &a.IconPath, &a.Description, &created,
-		&a.LatestVersionName, &a.LatestVersionCode, &a.TotalDownloads)
+		&a.LatestVersionName, &a.LatestVersionCode, &a.TotalDownloads, &a.VersionCount, &a.TotalSizeBytes)
 	if err != nil {
 		return a, err
 	}
@@ -192,16 +204,32 @@ func scanApp(row interface{ Scan(...any) error }) (App, error) {
 	return a, nil
 }
 
-// ListApps returns apps newest first; when q is non-empty it filters by label
-// or package name substring (case-insensitive LIKE with escaping).
+// ListApps returns all apps newest first; when q is non-empty it filters by
+// label or package name substring (case-insensitive LIKE with escaping).
 func (s *Store) ListApps(ctx context.Context, q string) ([]App, error) {
+	return s.listApps(ctx, q, false)
+}
+
+// ListPublicApps returns only apps that have at least one version available.
+func (s *Store) ListPublicApps(ctx context.Context, q string) ([]App, error) {
+	return s.listApps(ctx, q, true)
+}
+
+func (s *Store) listApps(ctx context.Context, q string, onlyWithVersions bool) ([]App, error) {
 	query := appSelect
+	var clauses []string
 	var args []any
+	if onlyWithVersions {
+		clauses = append(clauses, "EXISTS (SELECT 1 FROM versions v WHERE v.app_id = a.id)")
+	}
 	if q != "" {
 		esc := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 		pattern := "%" + esc.Replace(q) + "%"
-		query += ` WHERE (a.label LIKE ? ESCAPE '\' OR a.package_name LIKE ? ESCAPE '\')`
+		clauses = append(clauses, `(a.label LIKE ? ESCAPE '\' OR a.package_name LIKE ? ESCAPE '\')`)
 		args = append(args, pattern, pattern)
+	}
+	if len(clauses) > 0 {
+		query += " WHERE " + strings.Join(clauses, " AND ")
 	}
 	query += " ORDER BY a.created_at DESC, a.id DESC"
 	rows, err := s.db.QueryContext(ctx, query, args...)
@@ -220,6 +248,19 @@ func (s *Store) ListApps(ctx context.Context, q string) ([]App, error) {
 	return out, rows.Err()
 }
 
+// GetStats returns aggregate store metrics for the admin dashboard.
+func (s *Store) GetStats(ctx context.Context) (Stats, error) {
+	var st Stats
+	err := s.db.QueryRowContext(ctx, `
+SELECT
+	(SELECT COUNT(*) FROM apps),
+	(SELECT COUNT(*) FROM versions),
+	COALESCE((SELECT SUM(downloads) FROM versions), 0),
+	COALESCE((SELECT SUM(size_bytes) FROM versions), 0)`).Scan(
+		&st.TotalApps, &st.TotalVersions, &st.TotalDownloads, &st.TotalSizeBytes)
+	return st, err
+}
+
 // GetApp returns one app by package name.
 func (s *Store) GetApp(ctx context.Context, pkg string) (App, error) {
 	row := s.db.QueryRowContext(ctx, appSelect+" WHERE a.package_name = ?", pkg)
@@ -228,6 +269,92 @@ func (s *Store) GetApp(ctx context.Context, pkg string) (App, error) {
 		return a, ErrNotFound
 	}
 	return a, err
+}
+
+// GetAppByID returns one app by numeric id.
+func (s *Store) GetAppByID(ctx context.Context, id int64) (App, error) {
+	row := s.db.QueryRowContext(ctx, appSelect+" WHERE a.id = ?", id)
+	a, err := scanApp(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return a, ErrNotFound
+	}
+	return a, err
+}
+
+// UpdateAppMeta updates an app's label (if non-empty) and description (may be cleared).
+func (s *Store) UpdateAppMeta(ctx context.Context, id int64, label, description string) error {
+	label = strings.TrimSpace(label)
+	description = strings.TrimSpace(description)
+	res, err := s.db.ExecContext(ctx, `
+UPDATE apps
+SET label = CASE WHEN ? <> '' THEN ? ELSE label END,
+    description = ?
+WHERE id = ?`, label, label, description, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// SetAppIcon sets the stored icon key for an app.
+func (s *Store) SetAppIcon(ctx context.Context, id int64, iconPath string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE apps SET icon_path = ? WHERE id = ?`, iconPath, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// DeleteApp removes an app and all its versions (via FK cascade), returning
+// every storage key (APKs and icon) that should be deleted after commit.
+func (s *Store) DeleteApp(ctx context.Context, id int64) ([]string, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	var iconPath string
+	if err := tx.QueryRowContext(ctx, `SELECT icon_path FROM apps WHERE id = ?`, id).Scan(&iconPath); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT file_path FROM versions WHERE app_id = ?`, id)
+	if err != nil {
+		return nil, err
+	}
+	var keys []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if p != "" {
+			keys = append(keys, p)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+
+	if iconPath != "" {
+		keys = append(keys, iconPath)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM apps WHERE id = ?`, id); err != nil {
+		return nil, err
+	}
+	return keys, tx.Commit()
 }
 
 // ListVersions returns an app's versions newest first.

@@ -28,6 +28,13 @@ func fmtDate(t time.Time) string {
 	return t.UTC().Format("2 Jan 2006")
 }
 
+func shortHash(h string) string {
+	if len(h) > 20 {
+		return h[:20] + "…"
+	}
+	return h
+}
+
 func initials(s string) string {
 	s = strings.TrimSpace(s)
 	if s == "" {
@@ -36,31 +43,51 @@ func initials(s string) string {
 	return strings.ToUpper(string([]rune(s)[0]))
 }
 
-func avatarColor(pkg string) string {
-	palette := []string{"#2563eb","#7c3aed","#059669","#b45309","#dc2626","#0891b2","#9333ea","#16a34a"}
+func avatarGradient(pkg string) string {
+	palette := []string{
+		"linear-gradient(135deg,#0a84ff,#5e5ce6)",
+		"linear-gradient(135deg,#bf5af2,#5e5ce6)",
+		"linear-gradient(135deg,#30d158,#00b4d8)",
+		"linear-gradient(135deg,#ff9f0a,#ff375f)",
+		"linear-gradient(135deg,#ff453a,#ff9f0a)",
+		"linear-gradient(135deg,#64d2ff,#0a84ff)",
+		"linear-gradient(135deg,#5e5ce6,#bf5af2)",
+		"linear-gradient(135deg,#32d74b,#0a84ff)",
+	}
 	if pkg == "" {
 		return palette[0]
 	}
 	return palette[int(pkg[0])%len(palette)]
 }
 
-// Index — home listing with search and app rows.
+func iconSrc(pkg string) templ.SafeURL {
+	return templ.SafeURL("/icon/" + pkg)
+}
+
+func appHref(pkg string) templ.SafeURL {
+	return templ.SafeURL("/app/" + pkg)
+}
+
+// Index — home listing with glass search pill, featured hero card, and responsive app list.
 templ Index(apps []store.App, query string, isAdmin bool) {
 	@Layout("Apps", isAdmin) {
 		<div class="page-wrap">
 			<div class="page-header">
-				<h1 class="page-title">Apps</h1>
-				<div class="search-box" x-data="{ q: '' }">
+				<div>
+					<p class="eyebrow">App Library</p>
+					<h1 class="page-title">Apps</h1>
+				</div>
+				<div class="search-box" data-init-q={ query } x-data="{ q: $el.dataset.initQ || '' }">
 					<svg class="search-icon" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M9 3a6 6 0 100 12A6 6 0 009 3zm-8 6a8 8 0 1114.32 4.906l4.387 4.387a1 1 0 01-1.414 1.414l-4.387-4.387A8 8 0 011 9z" clip-rule="evenodd"/></svg>
 					<input
 						id="search"
 						type="search"
 						name="q"
-						placeholder="Search apps…"
+						placeholder="Search apps or packages…"
 						value={ query }
 						autocomplete="off"
 						hx-get="/apps"
-						hx-trigger="input changed delay:300ms, search"
+						hx-trigger="input changed delay:280ms, search"
 						hx-target="#grid"
 						hx-swap="outerHTML"
 						hx-indicator="#search-spin"
@@ -71,46 +98,95 @@ templ Index(apps []store.App, query string, isAdmin bool) {
 						class="search-clear"
 						type="button"
 						x-show="q.length > 0"
+						x-cloak
 						x-on:click="q='';$el.closest('.search-box').querySelector('input').value='';htmx.trigger('#search','search')"
 						aria-label="Clear search"
 					>✕</button>
 				</div>
 			</div>
-			@Grid(apps, isAdmin)
+			@Grid(apps, isAdmin, query != "")
 		</div>
 	}
 }
 
 // Grid — HTMX swap target.
-templ Grid(apps []store.App, isAdmin bool) {
+templ Grid(apps []store.App, isAdmin bool, isFiltered bool) {
 	<div id="grid">
 		if len(apps) == 0 {
-			<div class="empty-state">
+			<div class="glass-card empty-state">
+				<div class="empty-icon" aria-hidden="true">
+					<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+				</div>
 				<p class="empty-title">No apps found</p>
-				<p class="empty-sub">Try a different search term.</p>
+				<p class="empty-sub">Try a different name or package identifier.</p>
 				if isAdmin {
-					<a class="pill-btn pill-primary" href="/admin">Upload first APK</a>
+					<a class="pill-btn pill-primary" href="/hattna">Upload APK</a>
 				}
 			</div>
 		} else {
-			<ul class="app-list">
+			if !isFiltered {
+				<section class="featured-card glass-card" aria-label="Featured app">
+					<div class="featured-glow" style={ "background:" + avatarGradient(apps[0].PackageName) } aria-hidden="true"></div>
+					<div class="featured-body">
+						<span class="featured-badge">Latest Release</span>
+						<div class="featured-row">
+							<a href={ appHref(apps[0].PackageName) } tabindex="-1" aria-hidden="true">
+								if apps[0].IconPath != "" {
+									<img class="featured-icon" src={ iconSrc(apps[0].PackageName) } alt="" width="76" height="76"/>
+								} else {
+									<div class="featured-icon avatar" style={ "background:" + avatarGradient(apps[0].PackageName) }>{ initials(apps[0].Label) }</div>
+								}
+							</a>
+							<div class="featured-meta">
+								<h2 class="featured-title"><a href={ appHref(apps[0].PackageName) }>{ apps[0].Label }</a></h2>
+								<p class="featured-sub">{ apps[0].PackageName }</p>
+								<div class="chip-row">
+									if apps[0].LatestVersionName != "" {
+										<span class="meta-chip">v{ apps[0].LatestVersionName }</span>
+									}
+									if apps[0].TotalSizeBytes > 0 {
+										<span class="meta-chip">{ fmtSize(apps[0].TotalSizeBytes) }</span>
+									}
+									if apps[0].TotalDownloads > 0 {
+										<span class="meta-chip">{ fmt.Sprintf("%d downloads", apps[0].TotalDownloads) }</span>
+									}
+								</div>
+							</div>
+							<a class="pill-btn pill-primary featured-cta" href={ appHref(apps[0].PackageName) } aria-label={ "Get " + apps[0].Label }>GET</a>
+						</div>
+						if apps[0].Description != "" {
+							<p class="featured-desc">{ apps[0].Description }</p>
+						}
+					</div>
+				</section>
+			}
+			<div class="section-bar">
+				<h2 class="section-heading">All Apps</h2>
+				<span class="section-count">{ fmt.Sprintf("%d", len(apps)) }</span>
+			</div>
+			<ul class="app-grid">
 				for _, a := range apps {
-					<li class="app-row">
-						<a class="app-row-icon-link" href={ templ.SafeURL("/app/" + a.PackageName) } tabindex="-1" aria-hidden="true">
+					<li class="app-card glass-card">
+						<a class="app-card-icon-link" href={ appHref(a.PackageName) } tabindex="-1" aria-hidden="true">
 							if a.IconPath != "" {
-								<img class="app-icon" src={ templ.SafeURL("/icon/" + a.PackageName) } alt="" loading="lazy" width="60" height="60"/>
+								<img class="app-icon" src={ iconSrc(a.PackageName) } alt="" loading="lazy" width="60" height="60"/>
 							} else {
-								<div class="app-icon avatar" style={ "background:" + avatarColor(a.PackageName) }>{ initials(a.Label) }</div>
+								<div class="app-icon avatar" style={ "background:" + avatarGradient(a.PackageName) }>{ initials(a.Label) }</div>
 							}
 						</a>
-						<div class="app-row-info">
-							<a class="app-row-name" href={ templ.SafeURL("/app/" + a.PackageName) }>{ a.Label }</a>
-							<p class="app-row-sub">{ a.PackageName }</p>
-							if a.TotalDownloads > 0 {
-								<p class="app-row-dl">{ fmt.Sprintf("%d downloads", a.TotalDownloads) }</p>
-							}
+						<div class="app-card-info">
+							<a class="app-card-name" href={ appHref(a.PackageName) }>{ a.Label }</a>
+							<p class="app-card-sub">{ a.PackageName }</p>
+							<p class="app-card-meta">
+								if a.LatestVersionName != "" {
+									<span>v{ a.LatestVersionName }</span>
+								}
+								if a.TotalDownloads > 0 {
+									<span> · { fmt.Sprintf("%d dl", a.TotalDownloads) }</span>
+								}
+							</p>
 						</div>
-						<a class="pill-btn pill-get" href={ templ.SafeURL("/app/" + a.PackageName) } aria-label={ "Get " + a.Label }>Get</a>
+						<a class="pill-btn pill-get" href={ appHref(a.PackageName) } aria-label={ "Get " + a.Label }>GET</a>
 					</li>
 				}
 			</ul>
@@ -118,124 +194,147 @@ templ Grid(apps []store.App, isAdmin bool) {
 	</div>
 }
 
-// Detail — app detail page.
+// Detail — iOS App Store glass app detail page.
 templ Detail(app store.App, versions []store.Version, isAdmin bool) {
 	@Layout(app.Label, isAdmin) {
-		<div class="page-wrap">
-			<!-- Hero -->
-			<div class="detail-hero">
-				if app.IconPath != "" {
-					<img class="detail-icon" src={ templ.SafeURL("/icon/" + app.PackageName) } alt="" width="96" height="96"/>
-				} else {
-					<div class="detail-icon avatar" style={ "background:" + avatarColor(app.PackageName) }>{ initials(app.Label) }</div>
-				}
-				<div class="detail-meta">
-					<h1 class="detail-title">{ app.Label }</h1>
-					<p class="detail-sub">{ app.PackageName }</p>
-					if len(versions) > 0 {
-						@DownloadButton(versions[0].ID, versions[0].SizeBytes, versions[0].VersionName, "pill-btn pill-primary detail-get")
+		<div class="page-wrap detail-wrap">
+			<a class="back-link" href="/">
+				<svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M12.707 5.293a1 1 0 010 1.414L9.414 10l3.293 3.293a1 1 0 01-1.414 1.414l-4-4a1 1 0 010-1.414l4-4a1 1 0 011.414 0z" clip-rule="evenodd"/></svg>
+				<span>Apps</span>
+			</a>
+
+			<section class="detail-hero glass-card">
+				<div class="hero-halo" style={ "background:" + avatarGradient(app.PackageName) } aria-hidden="true"></div>
+				<div class="detail-hero-inner">
+					if app.IconPath != "" {
+						<img class="detail-icon" src={ iconSrc(app.PackageName) } alt="" width="104" height="104"/>
+					} else {
+						<div class="detail-icon avatar" style={ "background:" + avatarGradient(app.PackageName) }>{ initials(app.Label) }</div>
 					}
-					<!-- Share button — uses Web Share API, falls back to clipboard copy -->
-					<div
-						class="share-wrap"
-						x-data="{ shared: false }"
-						x-on:click="
-							const url = window.location.href;
-							if (navigator.share) {
-								navigator.share({ title: $el.dataset.title, url: url });
-							} else {
-								navigator.clipboard.writeText(url).then(() => { shared=true; setTimeout(()=>shared=false,2000) });
+					<div class="detail-meta">
+						<h1 class="detail-title">{ app.Label }</h1>
+						<p class="detail-sub">{ app.PackageName }</p>
+						<div class="detail-actions">
+							if len(versions) > 0 {
+								<div class="hero-dl-wrap">
+									@DownloadButton(versions[0].ID, versions[0].SizeBytes, versions[0].VersionName, "pill-btn pill-primary")
+								</div>
 							}
-						"
-						x-bind:data-title={ "'" + app.Label + " — Kaliya Store'" }
-					>
-						<button class="pill-btn pill-share" x-show="!shared">
-							<svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M15 8a3 3 0 10-2.977-2.63l-4.94 2.47a3 3 0 100 4.319l4.94 2.47a3 3 0 10.895-1.789l-4.94-2.47a3.027 3.027 0 000-.74l4.94-2.47C13.456 7.68 14.19 8 15 8z"/></svg>
-							Share
-						</button>
-						<span class="share-ok" x-show="shared" x-cloak>✓ Link copied</span>
+							<div
+								class="share-wrap"
+								data-share-title={ app.Label + " — Kaliya Store" }
+								x-data="{ shared: false }"
+							>
+								<button
+									type="button"
+									class="pill-btn pill-glass"
+									x-show="!shared"
+									x-on:click="
+										const url = window.location.href;
+										const title = $el.closest('.share-wrap').dataset.shareTitle;
+										if (navigator.share) {
+											navigator.share({ title: title, url: url }).catch(()=>{});
+										} else {
+											navigator.clipboard.writeText(url).then(() => { shared=true; setTimeout(()=>shared=false,2000) });
+										}
+									"
+								>
+									<svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M15 8a3 3 0 10-2.977-2.63l-4.94 2.47a3 3 0 100 4.319l4.94 2.47a3 3 0 10.895-1.789l-4.94-2.47a3.027 3.027 0 000-.74l4.94-2.47C13.456 7.68 14.19 8 15 8z"/></svg>
+									<span>Share</span>
+								</button>
+								<span class="share-ok" x-show="shared" x-cloak>✓ Link copied</span>
+							</div>
+						</div>
 					</div>
 				</div>
-			</div>
+			</section>
 
-			<!-- Info strip -->
 			if len(versions) > 0 {
 				<div class="info-strip-scroll">
-					<ul class="info-strip">
+					<ul class="info-strip glass-card">
 						<li class="info-cell">
-							<span class="info-val">{ versions[0].VersionName }</span>
 							<span class="info-label">Version</span>
+							<span class="info-val">{ versions[0].VersionName }</span>
 						</li>
 						<li class="info-cell">
-							<span class="info-val">{ fmtSize(versions[0].SizeBytes) }</span>
 							<span class="info-label">Size</span>
+							<span class="info-val">{ fmtSize(versions[0].SizeBytes) }</span>
 						</li>
 						if !versions[0].UploadedAt.IsZero() {
 							<li class="info-cell">
-								<span class="info-val">{ fmtDate(versions[0].UploadedAt) }</span>
 								<span class="info-label">Updated</span>
+								<span class="info-val">{ fmtDate(versions[0].UploadedAt) }</span>
 							</li>
 						}
 						<li class="info-cell">
-							<span class="info-val">{ fmt.Sprintf("%d", app.TotalDownloads) }</span>
 							<span class="info-label">Downloads</span>
+							<span class="info-val">{ fmt.Sprintf("%d", app.TotalDownloads) }</span>
 						</li>
 					</ul>
 				</div>
 			}
 
-			<!-- Description -->
 			if app.Description != "" {
-				<section class="detail-section">
-					<h2 class="section-heading">Description</h2>
+				<section class="glass-card detail-section">
+					<h2 class="section-heading">About</h2>
 					<p class="detail-desc">{ app.Description }</p>
 				</section>
 			}
 
-			<!-- Version history -->
-			<section class="detail-section">
-				<h2 class="section-heading">Version History</h2>
-				<ul class="versions">
-					for _, v := range versions {
-						<li class="version-row">
-							<div class="version-top">
-								<span class="version-name">{ v.VersionName }</span>
-								<span class="version-date">{ fmtDate(v.UploadedAt) }</span>
-							</div>
-							<p class="version-detail">{ fmtSize(v.SizeBytes) } · code { fmt.Sprintf("%d", v.VersionCode) } · { fmt.Sprintf("%d dl", v.Downloads) }</p>
-							if v.SHA256 != "" {
-								<p class="version-sha" title={ v.SHA256 }>SHA-256: <code>{ v.SHA256[:20] }…</code></p>
-							}
-							<div class="version-actions">
-								@DownloadButton(v.ID, v.SizeBytes, v.VersionName, "pill-btn pill-primary")
-								if isAdmin {
-									<button
-										class="pill-btn pill-danger"
-										hx-delete={ templ.SafeURL(fmt.Sprintf("/hattna/version/%d", v.ID)) }
-										hx-confirm={ "Delete version " + v.VersionName + "? This cannot be undone." }
-										hx-target="closest li"
-										hx-swap="delete swap:300ms"
-									>Delete</button>
+			<section class="glass-card detail-section">
+				<div class="section-bar">
+					<h2 class="section-heading">Version History</h2>
+					<span class="section-count">{ fmt.Sprintf("%d kept", len(versions)) }</span>
+				</div>
+				if len(versions) == 0 {
+					<p class="muted-note">No versions currently available.</p>
+				} else {
+					<ul class="versions">
+						for i, v := range versions {
+							<li class="version-row">
+								<div class="version-top">
+									<div class="version-title-group">
+										<span class="version-name">{ v.VersionName }</span>
+										if i == 0 {
+											<span class="meta-chip chip-accent">Latest</span>
+										}
+									</div>
+									<span class="version-date">{ fmtDate(v.UploadedAt) }</span>
+								</div>
+								<p class="version-detail">{ fmtSize(v.SizeBytes) } · code { fmt.Sprintf("%d", v.VersionCode) } · { fmt.Sprintf("%d dl", v.Downloads) }</p>
+								if v.SHA256 != "" {
+									<p class="version-sha" title={ v.SHA256 }>SHA-256: <code>{ shortHash(v.SHA256) }</code></p>
 								}
-							</div>
-						</li>
-					}
-				</ul>
+								<div class="version-actions">
+									@DownloadButton(v.ID, v.SizeBytes, v.VersionName, "pill-btn pill-primary")
+									if isAdmin {
+										<button
+											class="pill-btn pill-danger"
+											hx-delete={ templ.SafeURL(fmt.Sprintf("/hattna/version/%d", v.ID)) }
+											hx-confirm={ "Delete version " + v.VersionName + "? This cannot be undone." }
+											hx-target="closest li"
+											hx-swap="delete swap:250ms"
+										>Delete</button>
+									}
+								</div>
+							</li>
+						}
+					</ul>
+				}
 			</section>
 
-			<!-- Information list -->
-			<section class="detail-section">
+			<section class="glass-card detail-section">
 				<h2 class="section-heading">Information</h2>
 				<dl class="info-list">
-					<div class="info-row" x-data="{ copied: false }">
+					<div class="info-row" data-copy-val={ app.PackageName } x-data="{ copied: false }">
 						<dt>Package</dt>
 						<dd>
 							<span class="info-pkg">{ app.PackageName }</span>
 							<button
+								type="button"
 								class="copy-btn"
-								x-on:click={ "navigator.clipboard.writeText('" + app.PackageName + "').then(()=>{copied=true;setTimeout(()=>copied=false,1500)})" }
-								x-bind:aria-label="copied ? 'Copied!' : 'Copy'"
-								title="Copy package name"
+								x-on:click="navigator.clipboard.writeText($el.closest('.info-row').dataset.copyVal).then(()=>{copied=true;setTimeout(()=>copied=false,1500)})"
+								x-bind:aria-label="copied ? 'Copied!' : 'Copy package name'"
 							>
 								<span x-show="!copied">Copy</span>
 								<span x-show="copied" x-cloak>✓</span>
@@ -252,20 +351,23 @@ templ Detail(app store.App, versions []store.Version, isAdmin bool) {
 							<dd>{ fmtSize(versions[0].SizeBytes) }</dd>
 						</div>
 					}
+					if isAdmin {
+						<div class="info-row">
+							<dt>Manage</dt>
+							<dd><a class="inline-link" href="/hattna">Open Admin Console →</a></dd>
+						</div>
+					}
 				</dl>
 			</section>
 		</div>
 	}
 }
 
-// DownloadButton renders a self-contained Alpine component that:
-//   - shows a "GET" / "Download" pill while idle
-//   - opens a progress bar with live SSE updates while downloading
-//   - shows "✓ Check your downloads" on completion
-//   - shows a Retry button on stall/cancel
+// DownloadButton renders an Alpine widget with live SSE progress updates.
 templ DownloadButton(versionID int64, sizeBytes int64, versionName string, btnClass string) {
 	<div
 		class="dl-widget"
+		data-aria-label={ "Download " + versionName }
 		x-data={ fmt.Sprintf(`{
 			state: 'idle',
 			pct: 0, sent: 0, total: %d,
@@ -295,17 +397,16 @@ templ DownloadButton(versionID int64, sizeBytes int64, versionName string, btnCl
 			fmtMB(b) { return (b/1024/1024).toFixed(1) + ' MB'; }
 		}`, sizeBytes, versionID) }
 	>
-		<!-- idle / retry button -->
 		<button
+			type="button"
 			class={ btnClass }
 			x-show="state === 'idle' || state === 'error'"
 			x-on:click="start()"
-			x-bind:aria-label={ "'Download ' + '" + versionName + "'" }
+			x-bind:aria-label="$el.closest('.dl-widget').dataset.ariaLabel"
 		>
 			<span x-show="state === 'idle'">GET</span>
 			<span x-show="state === 'error'" x-cloak>Retry</span>
 		</button>
-		<!-- progress bar -->
 		<div class="dl-progress" x-show="state === 'downloading'" x-cloak>
 			<div class="dl-bar-wrap">
 				<div class="dl-bar-fill" x-bind:style="'width:' + pct + '%'"></div>
@@ -315,13 +416,11 @@ templ DownloadButton(versionID int64, sizeBytes int64, versionName string, btnCl
 				<span class="dl-bytes" x-text="fmtMB(sent) + ' / ' + fmtMB(total)"></span>
 			</p>
 		</div>
-		<!-- done state -->
 		<div class="dl-done" x-show="state === 'done'" x-cloak>
 			<svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clip-rule="evenodd"/></svg>
-			<span>Check your downloads</span>
+			<span>Download started</span>
 		</div>
-		<!-- error hint -->
-		<p class="dl-error" x-show="state === 'error'" x-cloak>Tap Retry or check your connection.</p>
+		<p class="dl-error" x-show="state === 'error'" x-cloak>Tap Retry or check connection.</p>
 	</div>
 }
 
@@ -329,15 +428,18 @@ templ DownloadButton(versionID int64, sizeBytes int64, versionName string, btnCl
 templ Login(errorMsg string) {
 	@Layout("Sign in", false) {
 		<div class="auth-wrap">
-			<div class="auth-card">
-				<img class="auth-logo" src="/static/logo.png" alt="Kaliya Store" width="72" height="72"/>
-				<h1 class="auth-title">Sign In</h1>
+			<div class="auth-card glass-card">
+				<img class="auth-logo" src="/static/logo.png" alt="Kaliya Store" width="76" height="76"/>
+				<h1 class="auth-title">Admin Console</h1>
+				<p class="auth-sub">Sign in to upload &amp; manage apps</p>
 				if errorMsg != "" {
 					<div class="alert alert-error" role="alert">{ errorMsg }</div>
 				}
 				<form class="auth-form" method="post" action="/hattna/login" autocomplete="on">
-					<label class="field-label" for="pw">Password</label>
-					<input class="field-input" id="pw" type="password" name="password" placeholder="Admin password" autofocus="autofocus" autocomplete="current-password"/>
+					<div>
+						<label class="field-label" for="pw">Password</label>
+						<input class="field-input" id="pw" type="password" name="password" placeholder="Enter admin password" autofocus="autofocus" autocomplete="current-password" required="required"/>
+					</div>
 					<button class="pill-btn pill-primary pill-full" type="submit">Sign In</button>
 				</form>
 			</div>
@@ -345,31 +447,70 @@ templ Login(errorMsg string) {
 	}
 }
 
-// Admin upload page.
-templ Admin() {
-	@Layout("Upload APK", true) {
-		<div class="page-wrap upload-wrap">
-			<h1 class="page-title">Upload APK</h1>
-			<div
-				class="upload-card"
+// Admin — complete admin console with stats, upload progress, and app management.
+templ Admin(view AdminView) {
+	@Layout("Admin Console", true) {
+		<div class="page-wrap admin-wrap">
+			<div class="admin-header">
+				<div>
+					<p class="eyebrow">Management</p>
+					<h1 class="page-title">Admin Console</h1>
+				</div>
+				<div class="admin-header-actions">
+					<span class={ "status-pill", templ.KV("status-r2", view.BackendName == "r2") }>
+						<span class="status-dot" aria-hidden="true"></span>
+						if view.BackendName == "r2" {
+							<span>R2 · { view.BucketName }</span>
+						} else {
+							<span>Local · { view.BucketName }</span>
+						}
+					</span>
+					<form method="post" action="/hattna/logout">
+						<button class="pill-btn pill-glass pill-sm" type="submit">Sign Out</button>
+					</form>
+				</div>
+			</div>
+
+			<!-- Upload APK Glass Card -->
+			<section
+				class="glass-card upload-card"
 				x-data="{
-					busy:false, file:null, dragover:false,
-					onFile(f){this.file=f;},
-					onDrop(e){this.dragover=false;var f=e.dataTransfer.files[0];if(f){this.file=f;document.getElementById('apk-input').files=e.dataTransfer.files;}}
+					busy: false, pct: 0, loaded: 0, total: 0,
+					file: null, dragover: false, errMsg: '',
+					onFile(f) { this.file = f; this.errMsg = ''; },
+					onDrop(e) {
+						this.dragover = false;
+						var f = e.dataTransfer.files[0];
+						if (f) {
+							this.file = f; this.errMsg = '';
+							document.getElementById('apk-input').files = e.dataTransfer.files;
+						}
+					},
+					fmtMB(b) { return (b / 1024 / 1024).toFixed(1) + ' MB'; }
 				}"
-				x-on:htmx:before-request="busy=true"
-				x-on:htmx:after-request="busy=false"
+				x-init="
+					$el.addEventListener('htmx:beforeRequest', () => { busy = true; pct = 0; loaded = 0; errMsg = ''; });
+					$el.addEventListener('htmx:xhr:progress', e => { if (e.detail && e.detail.lengthComputable) { loaded = e.detail.loaded; total = e.detail.total; pct = Math.round(loaded * 100 / total); } });
+					$el.addEventListener('htmx:afterRequest', e => { busy = false; if (e.detail && e.detail.successful) { file = null; pct = 0; const fi = document.getElementById('apk-input'); if (fi) fi.value = ''; document.getElementById('upload-form')?.reset(); } });
+					$el.addEventListener('htmx:responseError', e => { busy = false; errMsg = (e.detail && e.detail.xhr && e.detail.xhr.responseText) ? e.detail.xhr.responseText.trim() : 'Upload failed. Please try again.'; });
+					$el.addEventListener('htmx:sendError', () => { busy = false; errMsg = 'Network error during upload.'; });
+				"
 			>
+				<div class="section-bar">
+					<h2 class="section-heading">Upload APK</h2>
+					<span class="muted-tag">Auto-extracts icon &amp; manifest</span>
+				</div>
 				<form
 					id="upload-form"
 					class="upload-form"
 					hx-post="/hattna/upload"
 					hx-encoding="multipart/form-data"
 					hx-target="#upload-result"
+					hx-swap="innerHTML"
 				>
 					<div
 						class="dropzone"
-						x-bind:class="dragover?'dropzone active':'dropzone'"
+						x-bind:class="dragover ? 'dropzone active' : 'dropzone'"
 						x-on:dragover.prevent="dragover=true"
 						x-on:dragleave.prevent="dragover=false"
 						x-on:drop.prevent="onDrop($event)"
@@ -378,36 +519,236 @@ templ Admin() {
 						tabindex="0"
 						x-on:keydown.enter.prevent="document.getElementById('apk-input').click()"
 					>
-						<svg class="drop-icon" viewBox="0 0 48 48" fill="none" aria-hidden="true"><rect x="4" y="8" width="40" height="32" rx="6" stroke="currentColor" stroke-width="2.5"/><path d="M24 16v16M17 29l7 7 7-7" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-						<p class="drop-label" x-show="!file">Drag &amp; drop APK here, or <span class="drop-link">browse</span></p>
-						<p class="drop-label drop-selected" x-show="file" x-cloak x-text="file ? file.name + ' · ' + (file.size/1024/1024).toFixed(1) + ' MB' : ''"></p>
+						<svg class="drop-icon" viewBox="0 0 48 48" fill="none" aria-hidden="true"><rect x="4" y="8" width="40" height="32" rx="8" stroke="currentColor" stroke-width="2.4"/><path d="M24 31V16M18 22l6-6 6 6" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+						<p class="drop-label" x-show="!file">Drop an APK here, or <span class="drop-link">tap to browse</span></p>
+						<p class="drop-label drop-selected" x-show="file" x-cloak x-text="file ? file.name + ' · ' + fmtMB(file.size) : ''"></p>
 						<input id="apk-input" type="file" name="apk" accept=".apk" required="required" class="sr-only" x-on:change="onFile($event.target.files[0])"/>
 					</div>
-					<div class="field-group">
-						<label class="field-label" for="desc">Description <span class="optional">(optional)</span></label>
-						<textarea class="field-input" id="desc" name="description" rows="3" placeholder="Shown on the app page…"></textarea>
+					<div class="form-grid">
+						<div class="field-group">
+							<label class="field-label" for="label">Custom App Name <span class="optional">(optional)</span></label>
+							<input class="field-input" id="label" type="text" name="label" placeholder="Override APK label…"/>
+						</div>
+						<div class="field-group">
+							<label class="field-label" for="desc">Description <span class="optional">(optional)</span></label>
+							<textarea class="field-input" id="desc" name="description" rows="2" placeholder="What’s new or notes for users…"></textarea>
+						</div>
 					</div>
 					<button class="pill-btn pill-primary pill-full" type="submit" x-bind:disabled="busy || !file">
-						<span x-show="!busy">Upload APK</span>
-						<span x-show="busy" x-cloak>Uploading…</span>
+						<span x-show="!busy">Upload to Store</span>
+						<span x-show="busy" x-cloak x-text="pct < 100 ? 'Uploading… ' + pct + '%' : 'Processing &amp; saving…'"></span>
 					</button>
 				</form>
 				<div class="upload-progress" x-show="busy" x-cloak>
-					<div class="progress-bar"><div class="progress-fill"></div></div>
-					<p class="progress-label">Parsing and saving…</p>
+					<div class="progress-bar">
+						<div class="progress-fill" x-bind:class="pct >= 100 ? 'progress-fill indeterminate' : 'progress-fill'" x-bind:style="pct < 100 ? 'width:' + Math.max(pct, 4) + '%' : ''"></div>
+					</div>
+					<p class="progress-label">
+						<span x-show="pct < 100" x-text="fmtMB(loaded) + ' / ' + fmtMB(total) + ' (' + pct + '%)'"></span>
+						<span x-show="pct >= 100">Parsing manifest, extracting icon &amp; pushing to storage…</span>
+					</p>
 				</div>
+				<div class="alert alert-error" role="alert" x-show="errMsg" x-cloak x-text="errMsg"></div>
 				<div id="upload-result" aria-live="polite"></div>
-				<form class="signout-form" method="post" action="/hattna/logout">
-					<button class="pill-btn pill-ghost pill-full" type="submit">Sign Out</button>
-				</form>
-			</div>
+			</section>
+
+			<!-- Live-refreshing stats + managed apps list -->
+			@AdminDashboardBody(view)
 		</div>
 	}
 }
 
+// AdminDashboardBody — HTMX-swappable stats grid + managed apps accordion list.
+templ AdminDashboardBody(view AdminView) {
+	<div
+		id="admin-dashboard-body"
+		hx-get="/hattna/apps"
+		hx-trigger="appsChanged from:body"
+		hx-swap="outerHTML"
+	>
+		if view.Notice != "" {
+			<div class={ "alert", templ.KV("alert-success", !view.NoticeErr), templ.KV("alert-error", view.NoticeErr) } role="status">
+				<span>{ view.Notice }</span>
+			</div>
+		}
+
+		<!-- KPI Stats Grid -->
+		<section class="stats-grid" aria-label="Store metrics">
+			<div class="stat-card glass-card">
+				<span class="stat-label">Apps</span>
+				<span class="stat-val">{ fmt.Sprintf("%d", view.Stats.TotalApps) }</span>
+			</div>
+			<div class="stat-card glass-card">
+				<span class="stat-label">Versions</span>
+				<span class="stat-val">{ fmt.Sprintf("%d", view.Stats.TotalVersions) }</span>
+			</div>
+			<div class="stat-card glass-card">
+				<span class="stat-label">Downloads</span>
+				<span class="stat-val">{ fmt.Sprintf("%d", view.Stats.TotalDownloads) }</span>
+			</div>
+			<div class="stat-card glass-card">
+				<span class="stat-label">Storage</span>
+				<span class="stat-val">{ fmtSize(view.Stats.TotalSizeBytes) }</span>
+			</div>
+		</section>
+
+		<!-- Managed Apps -->
+		<section class="admin-apps-section">
+			<div class="section-bar">
+				<h2 class="section-heading">Manage Apps</h2>
+				<span class="section-count">{ fmt.Sprintf("%d total", len(view.Apps)) }</span>
+			</div>
+
+			if len(view.Apps) == 0 {
+				<div class="glass-card empty-state">
+					<p class="empty-title">No apps uploaded yet</p>
+					<p class="empty-sub">Upload your first APK above to populate the store.</p>
+				</div>
+			} else {
+				<div class="admin-app-list">
+					for _, item := range view.Apps {
+						<article class="admin-app-card glass-card" x-data="{ open: false, tab: 'versions' }">
+							<div class="admin-app-top" x-on:click="open = !open" role="button" tabindex="0" x-on:keydown.enter.prevent="open = !open">
+								if item.App.IconPath != "" {
+									<img class="admin-app-icon" src={ iconSrc(item.App.PackageName) } alt="" width="48" height="48"/>
+								} else {
+									<div class="admin-app-icon avatar" style={ "background:" + avatarGradient(item.App.PackageName) }>{ initials(item.App.Label) }</div>
+								}
+								<div class="admin-app-info">
+									<div class="admin-app-title-row">
+										<h3 class="admin-app-name">{ item.App.Label }</h3>
+										if item.App.VersionCount == 0 {
+											<span class="meta-chip chip-warn">0 versions</span>
+										} else {
+											<span class="meta-chip">{ fmt.Sprintf("%d/3 ver", item.App.VersionCount) }</span>
+										}
+										if item.App.IconPath == "" {
+											<span class="meta-chip chip-muted">No icon</span>
+										}
+									</div>
+									<p class="admin-app-sub">{ item.App.PackageName }</p>
+									<p class="admin-app-metrics">
+										if item.App.LatestVersionName != "" {
+											<span>v{ item.App.LatestVersionName }</span>
+											<span> · </span>
+										}
+										<span>{ fmt.Sprintf("%d dl", item.App.TotalDownloads) }</span>
+										<span> · </span>
+										<span>{ fmtSize(item.App.TotalSizeBytes) }</span>
+									</p>
+								</div>
+								<span class="chevron" x-bind:class="open ? 'chevron open' : 'chevron'" aria-hidden="true">
+									<svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd"/></svg>
+								</span>
+							</div>
+
+							<div class="admin-app-drawer" x-show="open" x-cloak>
+								<div class="seg-tabs" role="tablist">
+									<button type="button" class="seg-tab" x-bind:class="tab === 'versions' ? 'seg-tab active' : 'seg-tab'" x-on:click="tab='versions'">Versions</button>
+									<button type="button" class="seg-tab" x-bind:class="tab === 'edit' ? 'seg-tab active' : 'seg-tab'" x-on:click="tab='edit'">Edit &amp; Icon</button>
+									<button type="button" class="seg-tab" x-bind:class="tab === 'danger' ? 'seg-tab active danger' : 'seg-tab'" x-on:click="tab='danger'">Delete</button>
+								</div>
+
+								<!-- Versions tab -->
+								<div x-show="tab === 'versions'" class="drawer-pane">
+									<div class="drawer-toolbar">
+										<a class="inline-link" href={ appHref(item.App.PackageName) } target="_blank" rel="noopener">Open public page ↗</a>
+									</div>
+									if len(item.Versions) == 0 {
+										<p class="muted-note">No APK versions stored. Upload a new APK above or delete this empty entry in the Delete tab.</p>
+									} else {
+										<ul class="admin-versions">
+											for _, v := range item.Versions {
+												<li class="admin-ver-row">
+													<div class="admin-ver-info">
+														<span class="version-name">{ v.VersionName }</span>
+														<span class="version-detail">code { fmt.Sprintf("%d", v.VersionCode) } · { fmtSize(v.SizeBytes) } · { fmt.Sprintf("%d dl", v.Downloads) } · { fmtDate(v.UploadedAt) }</span>
+														if v.SHA256 != "" {
+															<span class="version-sha"><code>{ shortHash(v.SHA256) }</code></span>
+														}
+													</div>
+													<button
+														type="button"
+														class="pill-btn pill-danger pill-sm"
+														hx-delete={ templ.SafeURL(fmt.Sprintf("/hattna/version/%d", v.ID)) }
+														hx-confirm={ "Delete version " + v.VersionName + " from storage and database?" }
+														hx-target="closest li"
+														hx-swap="delete swap:200ms"
+													>Delete</button>
+												</li>
+											}
+										</ul>
+									}
+								</div>
+
+								<!-- Edit & Icon tab -->
+								<div x-show="tab === 'edit'" class="drawer-pane" x-cloak>
+									<form
+										class="mini-form"
+										hx-post={ templ.SafeURL(fmt.Sprintf("/hattna/app/%d", item.App.ID)) }
+										hx-target="#admin-dashboard-body"
+										hx-swap="outerHTML"
+									>
+										<div class="field-group">
+											<label class="field-label">Display Name</label>
+											<input class="field-input" type="text" name="label" value={ item.App.Label } required="required"/>
+										</div>
+										<div class="field-group">
+											<label class="field-label">Description</label>
+											<textarea class="field-input" name="description" rows="3" placeholder="Optional app description…">{ item.App.Description }</textarea>
+										</div>
+										<button class="pill-btn pill-primary pill-sm" type="submit">Save Details</button>
+									</form>
+
+									<div class="icon-upload-box">
+										<p class="field-label">Custom Icon <span class="optional">(PNG / JPEG / WebP, max 2 MB)</span></p>
+										<form
+											class="icon-form"
+											hx-post={ templ.SafeURL(fmt.Sprintf("/hattna/app/%d/icon", item.App.ID)) }
+											hx-encoding="multipart/form-data"
+											hx-target="#admin-dashboard-body"
+											hx-swap="outerHTML"
+										>
+											<input class="field-input field-file" type="file" name="icon" accept="image/png,image/jpeg,image/webp" required="required"/>
+											<button class="pill-btn pill-glass pill-sm" type="submit">Update Icon</button>
+										</form>
+									</div>
+								</div>
+
+								<!-- Danger Zone tab -->
+								<div x-show="tab === 'danger'" class="drawer-pane" x-cloak>
+									<div class="danger-box">
+										<p class="danger-copy">Deletes <strong>{ item.App.Label }</strong>, all { fmt.Sprintf("%d", item.App.VersionCount) } stored version(s), and removes its APK and icon files from storage.</p>
+										<button
+											type="button"
+											class="pill-btn pill-danger pill-sm"
+											hx-delete={ templ.SafeURL(fmt.Sprintf("/hattna/app/%d", item.App.ID)) }
+											hx-confirm={ "Permanently delete " + item.App.Label + " and all of its versions?" }
+											hx-target="#admin-dashboard-body"
+											hx-swap="outerHTML"
+										>Delete Entire App</button>
+									</div>
+								</div>
+							</div>
+						</article>
+					}
+				</div>
+			}
+		</section>
+	</div>
+}
+
 // UploadResult fragment.
-templ UploadResult(label, versionName, pkg string) {
+templ UploadResult(label, versionName, pkg string, hasIcon bool) {
 	<div class="alert alert-success" role="status">
-		<span>✓ Uploaded <strong>{ label }</strong> { versionName }. <a href={ templ.SafeURL("/app/" + pkg) }>View →</a></span>
+		<span>
+			✓ Uploaded <strong>{ label }</strong> { versionName }
+			if hasIcon {
+				<span> · icon extracted</span>
+			} else {
+				<span> · no icon found (add one below)</span>
+			}
+			. <a href={ appHref(pkg) }>View →</a>
+		</span>
 	</div>
 }
