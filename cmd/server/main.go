@@ -79,9 +79,12 @@ func main() {
 	defer srv.Close()
 
 	httpSrv := &http.Server{
-		Addr:              env("LISTEN_ADDR", "127.0.0.1:8095"),
-		Handler:           srv.Routes(),
+		Addr:    env("LISTEN_ADDR", "127.0.0.1:8095"),
+		Handler: srv.Routes(),
+		// ReadHeaderTimeout prevents Slowloris; no WriteTimeout so that large
+		// APK downloads and SSE streams are never cut off mid-flight.
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 	log.Printf("kaliya-store listening on %s", httpSrv.Addr)
 	log.Fatal(httpSrv.ListenAndServe())

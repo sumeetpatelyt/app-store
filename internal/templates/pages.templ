@@ -133,9 +133,7 @@ templ Detail(app store.App, versions []store.Version, isAdmin bool) {
 					<h1 class="detail-title">{ app.Label }</h1>
 					<p class="detail-sub">{ app.PackageName }</p>
 					if len(versions) > 0 {
-						<a class="pill-btn pill-primary detail-get" href={ templ.SafeURL(fmt.Sprintf("/download/%d", versions[0].ID)) }>
-							GET
-						</a>
+						@DownloadButton(versions[0].ID, versions[0].SizeBytes, versions[0].VersionName, "pill-btn pill-primary detail-get")
 					}
 				</div>
 			</div>
@@ -189,7 +187,7 @@ templ Detail(app store.App, versions []store.Version, isAdmin bool) {
 								<p class="version-sha" title={ v.SHA256 }>SHA-256: <code>{ v.SHA256[:20] }…</code></p>
 							}
 							<div class="version-actions">
-								<a class="pill-btn pill-primary" href={ templ.SafeURL(fmt.Sprintf("/download/%d", v.ID)) }>Download</a>
+								@DownloadButton(v.ID, v.SizeBytes, v.VersionName, "pill-btn pill-primary")
 								if isAdmin {
 									<button
 										class="pill-btn pill-danger"
@@ -238,6 +236,73 @@ templ Detail(app store.App, versions []store.Version, isAdmin bool) {
 			</section>
 		</div>
 	}
+}
+
+// DownloadButton renders a self-contained Alpine component that:
+//   - shows a "GET" / "Download" pill while idle
+//   - opens a progress bar with live SSE updates while downloading
+//   - shows "✓ Check your downloads" on completion
+//   - shows a Retry button on stall/cancel
+templ DownloadButton(versionID int64, sizeBytes int64, versionName string, btnClass string) {
+	<div
+		class="dl-widget"
+		x-data={ fmt.Sprintf(`{
+			state: 'idle',
+			pct: 0, sent: 0, total: %d,
+			sse: null,
+			start() {
+				if (this.state !== 'idle' && this.state !== 'error') return;
+				const dlid = crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36)+Math.random().toString(36).slice(2);
+				this.state = 'downloading'; this.pct = 0; this.sent = 0;
+				const url = '/download/%d?dlid=' + encodeURIComponent(dlid);
+				const a = document.createElement('a');
+				a.href = url; a.download = ''; a.style.display = 'none';
+				document.body.appendChild(a); a.click();
+				setTimeout(() => document.body.removeChild(a), 100);
+				this.sse = new EventSource('/progress/' + encodeURIComponent(dlid));
+				this.sse.addEventListener('progress', e => {
+					const d = JSON.parse(e.data);
+					this.pct = d.pct; this.sent = d.sent; this.total = d.total;
+					if (d.done) { this.state = 'done'; this.sse.close(); }
+				});
+				this.sse.addEventListener('stale', () => { this.state = 'error'; this.sse.close(); });
+				this.sse.addEventListener('done', () => { this.state = 'done'; this.sse.close(); });
+				this.sse.onerror = () => {
+					if (this.state === 'downloading') { this.state = 'error'; }
+					this.sse.close();
+				};
+			},
+			fmtMB(b) { return (b/1024/1024).toFixed(1) + ' MB'; }
+		}`, sizeBytes, versionID) }
+	>
+		<!-- idle / retry button -->
+		<button
+			class={ btnClass }
+			x-show="state === 'idle' || state === 'error'"
+			x-on:click="start()"
+			x-bind:aria-label={ "'Download ' + '" + versionName + "'" }
+		>
+			<span x-show="state === 'idle'">GET</span>
+			<span x-show="state === 'error'" x-cloak>Retry</span>
+		</button>
+		<!-- progress bar -->
+		<div class="dl-progress" x-show="state === 'downloading'" x-cloak>
+			<div class="dl-bar-wrap">
+				<div class="dl-bar-fill" x-bind:style="'width:' + pct + '%'"></div>
+			</div>
+			<p class="dl-label">
+				<span x-text="pct + '%'"></span>
+				<span class="dl-bytes" x-text="fmtMB(sent) + ' / ' + fmtMB(total)"></span>
+			</p>
+		</div>
+		<!-- done state -->
+		<div class="dl-done" x-show="state === 'done'" x-cloak>
+			<svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clip-rule="evenodd"/></svg>
+			<span>Check your downloads</span>
+		</div>
+		<!-- error hint -->
+		<p class="dl-error" x-show="state === 'error'" x-cloak>Tap Retry or check your connection.</p>
+	</div>
 }
 
 // Login form.

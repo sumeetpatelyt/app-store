@@ -14,10 +14,13 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/google/uuid"
 	appstore "github.com/sumeetpatelyt/app-store"
 	"github.com/sumeetpatelyt/app-store/internal/apkparse"
 	"github.com/sumeetpatelyt/app-store/internal/auth"
+	"github.com/sumeetpatelyt/app-store/internal/progress"
 	"github.com/sumeetpatelyt/app-store/internal/store"
 	"github.com/sumeetpatelyt/app-store/internal/storage"
 	"github.com/sumeetpatelyt/app-store/internal/templates"
@@ -39,11 +42,12 @@ type Config struct {
 // Server owns the runtime dependencies. Parse is injectable so tests exercise
 // the upload flow with a stub parser instead of a real APK.
 type Server struct {
-	Store  *store.Store
-	Files  *storage.Storage
-	Auth   *auth.Auth
-	Parse  func(string) (apkparse.Info, error)
-	logger *log.Logger
+	Store    *store.Store
+	Files    *storage.Storage
+	Auth     *auth.Auth
+	Progress *progress.Map
+	Parse    func(string) (apkparse.Info, error)
+	logger   *log.Logger
 }
 
 // New builds a Server from configuration.
@@ -69,11 +73,12 @@ func New(cfg Config) (*Server, error) {
 		return nil, err
 	}
 	return &Server{
-		Store:  st,
-		Files:  files,
-		Auth:   au,
-		Parse:  apkparse.Parse,
-		logger: log.New(os.Stderr, "kaliya-store ", log.LstdFlags),
+		Store:    st,
+		Files:    files,
+		Auth:     au,
+		Progress: progress.New(5 * time.Minute),
+		Parse:    apkparse.Parse,
+		logger:   log.New(os.Stderr, "kaliya-store ", log.LstdFlags),
 	}, nil
 }
 
@@ -89,6 +94,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /app/{package}", s.handleDetail)
 	mux.HandleFunc("GET /icon/{package}", s.handleIcon)
 	mux.HandleFunc("GET /download/{id}", s.handleDownload)
+	mux.HandleFunc("GET /progress/{dlid}", s.handleProgressSSE)
 
 	mux.HandleFunc("GET /admin/login", s.handleLoginForm)
 	mux.HandleFunc("POST /admin/login", s.handleLoginPost)
@@ -199,6 +205,30 @@ func downloadFilename(label, pkg, versionName string) string {
 	return name + ".apk"
 }
 
+// maxProgressPerClient caps how many concurrent downloads a single client may
+// track (guards the progress map against trivial exhaustion attacks).
+const maxProgressPerClient = 10
+
+// countingWriter wraps an http.ResponseWriter and reports byte counts to the
+// progress map so the SSE endpoint can relay live progress.
+type countingWriter struct {
+	http.ResponseWriter
+	dlID string
+	prog *progress.Map
+}
+
+func (cw *countingWriter) Write(p []byte) (int, error) {
+	n, err := cw.ResponseWriter.Write(p)
+	if n > 0 {
+		cw.prog.Add(cw.dlID, int64(n))
+	}
+	return n, err
+}
+
+// validDLID ensures the download-ID path value is a UUID so we never build
+// file-system paths from it.
+var dlIDRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
 func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
@@ -226,14 +256,88 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 
 	name := downloadFilename(vd.AppLabel, vd.AppPackage, vd.VersionName)
 	st, err := f.Stat()
-	if err == nil {
-		w.Header().Set("Content-Length", strconv.FormatInt(st.Size(), 10))
+	if err != nil {
+		renderErr(w, http.StatusInternalServerError, "stat failed")
+		return
 	}
+	total := st.Size()
+
 	w.Header().Set("Content-Type", "application/vnd.android.package-archive")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, name))
 	w.Header().Set("ETag", `"`+vd.SHA256+`"`)
-	io.Copy(w, f)
+	w.Header().Set("Accept-Ranges", "bytes")
+
+	// If a download-ID was provided in the query string, hook progress tracking.
+	dlID := r.URL.Query().Get("dlid")
+	if dlIDRe.MatchString(dlID) && s.Progress.Len() < maxProgressPerClient*100 {
+		if s.Progress.Create(dlID, total) {
+			cw := &countingWriter{ResponseWriter: w, dlID: dlID, prog: s.Progress}
+			http.ServeContent(cw, r, name, st.ModTime(), f)
+			s.Progress.Finish(dlID)
+			return
+		}
+	}
+	http.ServeContent(w, r, name, st.ModTime(), f)
+}
+
+// handleProgressSSE streams download progress for one dlid as Server-Sent Events.
+func (s *Server) handleProgressSSE(w http.ResponseWriter, r *http.Request) {
+	dlID := r.PathValue("dlid")
+	if !dlIDRe.MatchString(dlID) {
+		renderErr(w, http.StatusBadRequest, "invalid id")
+		return
+	}
+
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		renderErr(w, http.StatusInternalServerError, "streaming not supported")
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no") // tells nginx not to buffer SSE
+	w.Header().Set("Connection", "keep-alive")
+	w.WriteHeader(http.StatusOK)
+	flusher.Flush()
+
+	ticker := time.NewTicker(500 * time.Millisecond)
+	defer ticker.Stop()
+	staleLimit := 3 * time.Minute
+	lastProgress := time.Now()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-ticker.C:
+			e, ok := s.Progress.Get(dlID)
+			if !ok {
+				fmt.Fprintf(w, "event: done\ndata: notfound\n\n")
+				flusher.Flush()
+				return
+			}
+			pct := 0
+			if e.Total > 0 {
+				pct = int(e.Sent * 100 / e.Total)
+			}
+			if e.Sent > 0 {
+				lastProgress = time.Now()
+			}
+			fmt.Fprintf(w, "event: progress\ndata: {\"pct\":%d,\"sent\":%d,\"total\":%d,\"done\":%t}\n\n",
+				pct, e.Sent, e.Total, e.Done)
+			flusher.Flush()
+			if e.Done {
+				return
+			}
+			if time.Since(lastProgress) > staleLimit {
+				fmt.Fprintf(w, "event: stale\ndata: timeout\n\n")
+				flusher.Flush()
+				return
+			}
+		}
+	}
 }
 
 func (s *Server) handleLoginForm(w http.ResponseWriter, r *http.Request) {

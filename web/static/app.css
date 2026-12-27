@@ -505,3 +505,46 @@ footer {
   color: var(--text-2);
   font-size: 0.8rem;
 }
+
+/* ─── Download widget ────────────────────────────────────────────────────── */
+.dl-widget { display: inline-flex; flex-direction: column; gap: 6px; min-width: 72px; }
+
+.dl-progress { width: 100%; min-width: 120px; }
+.dl-bar-wrap {
+  height: 4px;
+  background: var(--surface-2);
+  border-radius: 4px;
+  overflow: hidden;
+}
+.dl-bar-fill {
+  height: 100%;
+  background: var(--accent);
+  border-radius: 4px;
+  transition: width .4s ease;
+  min-width: 4px;
+}
+.dl-label {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.75rem;
+  color: var(--text-2);
+  margin: 4px 0 0;
+}
+.dl-bytes { color: var(--text-2); }
+
+.dl-done {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--success);
+  white-space: nowrap;
+}
+.dl-done svg { width: 16px; height: 16px; flex: none; }
+
+.dl-error {
+  font-size: 0.75rem;
+  color: var(--danger);
+  margin: 2px 0 0;
+}
