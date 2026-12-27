@@ -14,6 +14,7 @@ import (
 
 	"github.com/sumeetpatelyt/app-store/internal/apkparse"
 	"github.com/sumeetpatelyt/app-store/internal/store"
+	"github.com/sumeetpatelyt/app-store/internal/storage"
 )
 
 // newTestServer builds a Server over temp dirs with a stub APK parser so the
@@ -141,6 +142,15 @@ func TestUploadFlowVersionsDownloadPruneDelete(t *testing.T) {
 
 	apkBytes := append([]byte("PK\x03\x04"), bytes.Repeat([]byte("payload-"), 64)...)
 
+	// helper to get the local storage root from the Backend interface
+	localRoot := func() string {
+		if fs, ok := srv.Files.(*storage.Storage); ok {
+			return fs.Root()
+		}
+		t.Fatal("expected *storage.Storage backend in tests")
+		return ""
+	}
+
 	// Invalid upload first: not an APK.
 	if w := upload([]byte("plain garbage")); w.Code != http.StatusBadRequest {
 		t.Fatalf("invalid upload should 400, got %d body=%s", w.Code, w.Body.String())
@@ -174,16 +184,16 @@ func TestUploadFlowVersionsDownloadPruneDelete(t *testing.T) {
 		t.Fatalf("want 3 retained versions, got %d", len(vs))
 	}
 	// Pruned file removed from disk.
-	if _, err := os.Stat(filepath.Join(srv.Files.Root(), "com.test.demo", "7.apk")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(localRoot(), "com.test.demo", "7.apk")); !os.IsNotExist(err) {
 		t.Fatal("pruned apk file still on disk")
 	}
 	// Kept files exist.
 	for _, code := range []int64{8, 9, 10} {
-		if _, err := os.Stat(filepath.Join(srv.Files.Root(), "com.test.demo", strconv.FormatInt(code, 10)+".apk")); err != nil {
+		if _, err := os.Stat(filepath.Join(localRoot(), "com.test.demo", strconv.FormatInt(code, 10)+".apk")); err != nil {
 			t.Fatalf("kept apk %d missing: %v", code, err)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(srv.Files.Root(), "com.test.demo", "icon.png")); err != nil {
+	if _, err := os.Stat(filepath.Join(localRoot(), "com.test.demo", "icon.png")); err != nil {
 		t.Fatalf("icon missing: %v", err)
 	}
 
@@ -232,7 +242,7 @@ func TestUploadFlowVersionsDownloadPruneDelete(t *testing.T) {
 	}
 
 	// Admin delete of a version removes row and file.
-	target := filepath.Join(srv.Files.Root(), "com.test.demo", "8.apk")
+	target := filepath.Join(localRoot(), "com.test.demo", "8.apk")
 	if _, err := os.Stat(target); err != nil {
 		t.Fatalf("file to delete missing: %v", err)
 	}

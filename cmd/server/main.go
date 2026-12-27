@@ -24,12 +24,18 @@ func env(key, def string) string {
 
 func config() handlers.Config {
 	return handlers.Config{
-		ListenAddr:    env("LISTEN_ADDR", "127.0.0.1:8095"),
-		DBPath:        env("DB_PATH", "data/store.db"),
-		APKDir:        env("APK_DIR", "data/apks"),
-		AdminHash:     env("ADMIN_PASSWORD_HASH", ""),
-		AdminPlain:    env("ADMIN_PASSWORD", ""),
-		SessionSecret: env("SESSION_SECRET", ""),
+		ListenAddr:        env("LISTEN_ADDR", "127.0.0.1:8095"),
+		DBPath:            env("DB_PATH", "data/store.db"),
+		APKDir:            env("APK_DIR", "data/apks"),
+		AdminHash:         env("ADMIN_PASSWORD_HASH", ""),
+		AdminPlain:        env("ADMIN_PASSWORD", ""),
+		SessionSecret:     env("SESSION_SECRET", ""),
+		SiteURL:           env("SITE_URL", "https://store.kaliya.tech"),
+		R2AccountID:       env("R2_ACCOUNT_ID", ""),
+		R2Bucket:          env("R2_BUCKET", ""),
+		R2AccessKeyID:     env("R2_ACCESS_KEY_ID", ""),
+		R2SecretAccessKey: env("R2_SECRET_ACCESS_KEY", ""),
+		R2PublicURL:       env("R2_PUBLIC_URL", ""),
 	}
 }
 

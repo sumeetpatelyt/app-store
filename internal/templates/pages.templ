@@ -135,6 +135,26 @@ templ Detail(app store.App, versions []store.Version, isAdmin bool) {
 					if len(versions) > 0 {
 						@DownloadButton(versions[0].ID, versions[0].SizeBytes, versions[0].VersionName, "pill-btn pill-primary detail-get")
 					}
+					<!-- Share button — uses Web Share API, falls back to clipboard copy -->
+					<div
+						class="share-wrap"
+						x-data="{ shared: false }"
+						x-on:click="
+							const url = window.location.href;
+							if (navigator.share) {
+								navigator.share({ title: $el.dataset.title, url: url });
+							} else {
+								navigator.clipboard.writeText(url).then(() => { shared=true; setTimeout(()=>shared=false,2000) });
+							}
+						"
+						x-bind:data-title={ "'" + app.Label + " — Kaliya Store'" }
+					>
+						<button class="pill-btn pill-share" x-show="!shared">
+							<svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M15 8a3 3 0 10-2.977-2.63l-4.94 2.47a3 3 0 100 4.319l4.94 2.47a3 3 0 10.895-1.789l-4.94-2.47a3.027 3.027 0 000-.74l4.94-2.47C13.456 7.68 14.19 8 15 8z"/></svg>
+							Share
+						</button>
+						<span class="share-ok" x-show="shared" x-cloak>✓ Link copied</span>
+					</div>
 				</div>
 			</div>
 

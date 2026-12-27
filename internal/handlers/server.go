@@ -32,19 +32,28 @@ const maxUploadBytes = 4 << 30 // 4 GiB
 type Config struct {
 	ListenAddr    string
 	DBPath        string
-	APKDir        string
-	AdminHash     string // ADMIN_PASSWORD_HASH (bcrypt) — preferred
-	AdminPlain    string // ADMIN_PASSWORD fallback
+	APKDir        string   // local temp/storage dir; always required
+	AdminHash     string
+	AdminPlain    string
 	SessionSecret string
+	SiteURL       string   // e.g. https://store.kaliya.tech (for share links)
+
+	// R2 — leave empty to use local filesystem storage.
+	R2AccountID       string
+	R2Bucket          string
+	R2AccessKeyID     string
+	R2SecretAccessKey string
+	R2PublicURL       string
 }
 
 // Server owns the runtime dependencies. Parse is injectable so tests exercise
 // the upload flow with a stub parser instead of a real APK.
 type Server struct {
 	Store    *store.Store
-	Files    *storage.Storage
+	Files    storage.Backend  // may be *storage.Storage or *storage.R2
 	Auth     *auth.Auth
 	Progress *progress.Map
+	SiteURL  string
 	Parse    func(string) (apkparse.Info, error)
 	logger   *log.Logger
 }
@@ -61,21 +70,46 @@ func New(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	files, err := storage.New(cfg.APKDir)
-	if err != nil {
-		st.Close()
-		return nil, err
+
+	var files storage.Backend
+	if cfg.R2AccountID != "" {
+		r2, err := storage.NewR2(storage.R2Config{
+			AccountID:       cfg.R2AccountID,
+			Bucket:          cfg.R2Bucket,
+			AccessKeyID:     cfg.R2AccessKeyID,
+			SecretAccessKey: cfg.R2SecretAccessKey,
+			PublicBaseURL:   cfg.R2PublicURL,
+			TempDir:         cfg.APKDir,
+		})
+		if err != nil {
+			st.Close()
+			return nil, fmt.Errorf("handlers: R2: %w", err)
+		}
+		files = r2
+	} else {
+		fs, err := storage.New(cfg.APKDir)
+		if err != nil {
+			st.Close()
+			return nil, err
+		}
+		files = fs
 	}
+
 	au, err := auth.New(cfg.AdminHash, cfg.AdminPlain, cfg.SessionSecret)
 	if err != nil {
 		st.Close()
 		return nil, err
+	}
+	siteURL := strings.TrimRight(cfg.SiteURL, "/")
+	if siteURL == "" {
+		siteURL = "https://store.kaliya.tech"
 	}
 	return &Server{
 		Store:    st,
 		Files:    files,
 		Auth:     au,
 		Progress: progress.New(5 * time.Minute),
+		SiteURL:  siteURL,
 		Parse:    apkparse.Parse,
 		logger:   log.New(os.Stderr, "kaliya-store ", log.LstdFlags),
 	}, nil
@@ -184,7 +218,12 @@ func (s *Server) handleIcon(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	f, err := s.Files.Open(app.IconPath)
+	// For R2, redirect to the public URL — zero egress, no proxy.
+	if pub := s.Files.PublicURL(app.IconPath); pub != "" {
+		http.Redirect(w, r, pub, http.StatusFound)
+		return
+	}
+	f, _, err := s.Files.Open(app.IconPath)
 	if err != nil {
 		http.NotFound(w, r)
 		return
@@ -250,24 +289,39 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 		renderErr(w, http.StatusInternalServerError, "lookup failed")
 		return
 	}
-	f, err := s.Files.Open(vd.FilePath)
-	if err != nil {
-		renderErr(w, http.StatusGone, "apk file missing")
-		return
-	}
-	defer f.Close()
 
 	if err := s.Store.IncrementDownload(r.Context(), id); err != nil {
 		s.logger.Printf("increment download for %d: %v", id, err)
 	}
 
 	name := downloadFilename(vd.AppLabel, vd.AppPackage, vd.VersionName)
-	st, err := f.Stat()
-	if err != nil {
-		renderErr(w, http.StatusInternalServerError, "stat failed")
+
+	// R2 path: redirect directly to the public R2 URL — browser downloads
+	// straight from R2 (unlimited free egress). Progress tracking is not
+	// available for R2 redirects; the Alpine widget falls back gracefully.
+	if pub := s.Files.PublicURL(vd.FilePath); pub != "" {
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, name))
+		http.Redirect(w, r, pub, http.StatusFound)
 		return
 	}
-	total := st.Size()
+
+	// Local filesystem path: stream with http.ServeContent and optional
+	// progress tracking via the SSE endpoint.
+	f, total, err := s.Files.Open(vd.FilePath)
+	if err != nil {
+		renderErr(w, http.StatusGone, "apk file missing")
+		return
+	}
+	defer f.Close()
+
+	// Recover the ModTime for http.ServeContent by stat-ing the underlying file.
+	type stater interface{ Stat() (os.FileInfo, error) }
+	var modTime = time.Time{}
+	if sf, ok := f.(stater); ok {
+		if fi, err := sf.Stat(); err == nil {
+			modTime = fi.ModTime()
+		}
+	}
 
 	w.Header().Set("Content-Type", "application/vnd.android.package-archive")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -275,17 +329,23 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("ETag", `"`+vd.SHA256+`"`)
 	w.Header().Set("Accept-Ranges", "bytes")
 
-	// If a download-ID was provided in the query string, hook progress tracking.
 	dlID := r.URL.Query().Get("dlid")
 	if dlIDRe.MatchString(dlID) && s.Progress.Len() < maxProgressPerClient*100 {
 		if s.Progress.Create(dlID, total) {
-			cw := &countingWriter{ResponseWriter: w, dlID: dlID, prog: s.Progress}
-			http.ServeContent(cw, r, name, st.ModTime(), f)
-			s.Progress.Finish(dlID)
-			return
+			// ReadSeeker is required by http.ServeContent; our local Open returns *os.File.
+			if rs, ok := f.(io.ReadSeeker); ok {
+				cw := &countingWriter{ResponseWriter: w, dlID: dlID, prog: s.Progress}
+				http.ServeContent(cw, r, name, modTime, rs)
+				s.Progress.Finish(dlID)
+				return
+			}
 		}
 	}
-	http.ServeContent(w, r, name, st.ModTime(), f)
+	if rs, ok := f.(io.ReadSeeker); ok {
+		http.ServeContent(w, r, name, modTime, rs)
+	} else {
+		io.Copy(w, f)
+	}
 }
 
 // handleProgressSSE streams download progress for one dlid as Server-Sent Events.

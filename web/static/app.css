@@ -754,3 +754,31 @@ footer {
 @media (max-width: 639px) {
   footer { padding-bottom: calc(80px + var(--safe-b)); }
 }
+
+/* ── Share button ─────────────────────────────────────────────── */
+.share-wrap { display: inline-flex; align-items: center; margin-top: 10px; }
+.pill-share {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 16px;
+  border: 1px solid var(--div);
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--text2);
+  font-size: 0.875rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: color .15s, border-color .15s;
+  min-height: 36px;
+  -webkit-tap-highlight-color: transparent;
+}
+.pill-share svg { width: 15px; height: 15px; flex: none; }
+.pill-share:hover { color: var(--text); border-color: var(--text2); }
+.pill-share:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.share-ok {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--ok);
+  padding: 7px 4px;
+}

@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -36,9 +37,12 @@ func TestSaveOverwriteDelete(t *testing.T) {
 	if err != nil {
 		t.Fatalf("save icon: %v", err)
 	}
-	if _, err := s.Open(iconRel); err != nil {
+	f, _, err := s.Open(iconRel)
+	if err != nil {
 		t.Fatalf("open icon: %v", err)
 	}
+	io.Copy(io.Discard, f)
+	f.Close()
 
 	// Same versionCode re-upload replaces the file.
 	tmp2 := filepath.Join(tmpDir, "upload2.tmp")
@@ -60,6 +64,11 @@ func TestSaveOverwriteDelete(t *testing.T) {
 	// Deleting again is fine.
 	if err := s.Delete(rel); err != nil {
 		t.Fatalf("delete missing: %v", err)
+	}
+
+	// PublicURL is empty for local storage.
+	if u := s.PublicURL(rel); u != "" {
+		t.Fatalf("local PublicURL should be empty, got %q", u)
 	}
 }
 
