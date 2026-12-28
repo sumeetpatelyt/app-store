@@ -1280,6 +1280,179 @@ footer {
     background: #1c1c1e;
   }
   .top-scroll-edge { backdrop-filter: none; -webkit-backdrop-filter: none; background: rgba(0, 0, 0, 0.92); }
+  .hero-tint-bg { display: none; }
+}
+
+/* ── iOS App Store Polish Layer ────────────────────────────────── */
+::selection {
+  background: rgba(10, 132, 255, 0.35);
+  color: #fff;
+}
+
+/* Subtle custom dark scrollbars */
+* { scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.14) transparent; }
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.24); background-clip: content-box; }
+
+/* Tabular numerals & editorial text wrapping */
+.page-title, .featured-title, .detail-title {
+  letter-spacing: -0.03em;
+  text-wrap: balance;
+}
+.featured-desc, .detail-desc, .comment-body {
+  text-wrap: pretty;
+}
+.info-val, .stat-val, .section-count, .version-detail, .admin-app-metrics, .dl-label, .app-card-meta, .chip-row {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Artwork-derived blurred hero backdrop (real icon colors, zero fake neon) */
+.featured-card, .detail-hero {
+  overflow: hidden;
+  isolation: isolate;
+}
+.hero-tint-bg {
+  position: absolute;
+  inset: -38%;
+  width: 176%;
+  height: 176%;
+  object-fit: cover;
+  filter: blur(56px) saturate(145%) brightness(0.42);
+  -webkit-filter: blur(56px) saturate(145%) brightness(0.42);
+  opacity: 0.58;
+  transform: scale(1.08);
+  pointer-events: none;
+  z-index: 0;
+}
+.featured-card::after, .detail-hero::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.05) 0%, rgba(16, 16, 18, 0.42) 55%, rgba(10, 10, 12, 0.62) 100%);
+  pointer-events: none;
+  z-index: 0;
+}
+.featured-body, .detail-hero-inner {
+  position: relative;
+  z-index: 1;
+}
+.featured-card .card-hit {
+  z-index: 2;
+}
+.featured-card .card-top-cta {
+  z-index: 3;
+}
+
+/* Elevated iOS App Store badge inside hero */
+.featured-badge {
+  padding: 4px 10px;
+  border-radius: var(--r-pill);
+  background: rgba(255, 255, 255, 0.11);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: rgba(245, 245, 247, 0.88);
+  font-size: 0.66rem;
+  letter-spacing: 0.09em;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+
+/* Refined squircle icon rings & subtle hover lift */
+.featured-icon, .detail-icon, .app-icon, .admin-app-icon {
+  box-shadow:
+    0 8px 22px rgba(0, 0, 0, 0.34),
+    inset 0 0 0 0.5px rgba(255, 255, 255, 0.22);
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+              box-shadow 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.featured-card:hover .featured-icon,
+.app-card:hover .app-icon {
+  transform: scale(1.04);
+}
+.featured-icon { border-radius: 22.5%; }
+.detail-icon   { border-radius: 22.5%; }
+.app-icon      { border-radius: 22.5%; }
+.admin-app-icon { border-radius: 22.5%; }
+.brand-logo    { border-radius: 22.5%; }
+
+/* Liquid-glass Back pill on detail page */
+.back-link {
+  background: rgba(28, 28, 30, 0.72);
+  backdrop-filter: blur(18px) saturate(135%);
+  -webkit-backdrop-filter: blur(18px) saturate(135%);
+  border: 1px solid var(--rim-side);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  padding: 6px 14px 6px 8px;
+  color: var(--text);
+  font-size: 0.86rem;
+  font-weight: 600;
+  transition: background 180ms ease, transform 160ms ease;
+}
+.back-link svg { color: var(--accent); }
+.back-link:hover { background: rgba(44, 44, 46, 0.82); }
+.back-link:active { transform: scale(0.96); }
+
+/* Smooth snap scroll on mobile info strip */
+.info-strip-scroll {
+  scroll-snap-type: x proximity;
+  border-radius: var(--r-card);
+}
+.info-cell {
+  scroll-snap-align: start;
+  padding: 15px 16px;
+}
+.info-val {
+  font-size: 1rem;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+}
+
+/* Slightly richer card spacing & top highlight on desktop */
+@media (min-width: 720px) {
+  .page-wrap { max-width: 1080px; padding-top: 28px; }
+  .detail-wrap, .admin-wrap { max-width: 840px; }
+  .featured-card { padding: 28px; margin-bottom: 30px; }
+  .page-header { margin-bottom: 26px; }
+}
+.app-card:hover, .featured-card:hover {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.06),
+    0 12px 30px rgba(0, 0, 0, 0.32);
+}
+
+/* Crisp glass comment composer & focus rings */
+.comment-form .field-input:focus {
+  border-color: rgba(10, 132, 255, 0.55);
+  box-shadow: 0 0 0 3px rgba(10, 132, 255, 0.16);
+}
+.search-box input:focus {
+  border-color: rgba(10, 132, 255, 0.52);
+  box-shadow:
+    inset 0 1px 0 var(--rim-top),
+    0 0 0 3px rgba(10, 132, 255, 0.16);
+}
+a:focus-visible, button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.search-box input:focus-visible, .field-input:focus-visible {
+  outline: none;
+}
+
+/* Subtle glass shimmer on mobile bottom dock */
+@media (max-width: 767px) {
+  .tab-dock {
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.22),
+      inset 0 -1px 0 rgba(255, 255, 255, 0.06),
+      0 14px 36px rgba(0, 0, 0, 0.52);
+  }
 }
 
 /* ── Reduced motion ────────────────────────────────────────────── */

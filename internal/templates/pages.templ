@@ -124,6 +124,9 @@ templ Grid(apps []store.App, isAdmin bool, isFiltered bool) {
 		} else {
 			if !isFiltered {
 				<section class="featured-card glass-card" aria-label="Featured app">
+					if apps[0].IconPath != "" {
+						<img class="hero-tint-bg" src={ iconSrc(apps[0].PackageName) } alt="" aria-hidden="true"/>
+					}
 					<a class="card-hit" href={ appHref(apps[0].PackageName) } aria-label={ "Open " + apps[0].Label }></a>
 					<div class="featured-body">
 						<span class="featured-badge">Latest Release</span>
@@ -203,6 +206,9 @@ templ Detail(app store.App, versions []store.Version, comments []store.Comment, 
 			</a>
 
 			<section class="detail-hero glass-card">
+				if app.IconPath != "" {
+					<img class="hero-tint-bg" src={ iconSrc(app.PackageName) } alt="" aria-hidden="true"/>
+				}
 				<div class="detail-hero-inner">
 					if app.IconPath != "" {
 						<img class="detail-icon" src={ iconSrc(app.PackageName) } alt="" width="104" height="104"/>
