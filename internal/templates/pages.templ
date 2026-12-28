@@ -474,7 +474,7 @@ templ DownloadButton(versionID int64, sizeBytes int64, versionName string, btnCl
 	>
 		<button
 			type="button"
-			class={ btnClass }
+			class={ btnClass + " get-burst-trigger" }
 			x-show="state === 'idle' || state === 'error'"
 			x-on:click="start()"
 			x-bind:aria-label="$el.closest('.dl-widget').dataset.ariaLabel"
@@ -598,6 +598,15 @@ templ Admin(view AdminView) {
 						<p class="drop-label" x-show="!file">Drop an APK here, or <span class="drop-link">tap to browse</span></p>
 						<p class="drop-label drop-selected" x-show="file" x-cloak x-text="file ? file.name + ' · ' + fmtMB(file.size) : ''"></p>
 						<input id="apk-input" type="file" name="apk" accept=".apk" required="required" class="sr-only" x-on:change="onFile($event.target.files[0])"/>
+					</div>
+					<div class="field-group">
+						<label class="field-label" for="target-app-select">Upload Into App <span class="optional">(optional — overrides package auto-detect)</span></label>
+						<select class="field-input field-select" id="target-app-select" name="target_app_id">
+							<option value="">Auto-detect by APK package name</option>
+							for _, item := range view.Apps {
+								<option value={ fmt.Sprintf("%d", item.App.ID) }>{ item.App.Label } ({ item.App.PackageName })</option>
+							}
+						</select>
 					</div>
 					<div class="form-grid">
 						<div class="field-group">
@@ -739,6 +748,57 @@ templ AdminDashboardBody(view AdminView) {
 									<div class="drawer-toolbar">
 										<a class="inline-link" href={ appHref(item.App.PackageName) } target="_blank" rel="noopener">Open public page ↗</a>
 									</div>
+
+									<!-- Per-app direct version upload (works even when cloned APK has a different package_name) -->
+									<div
+										class="ver-upload-box"
+										x-data="{
+											vbusy: false, vpct: 0, vloaded: 0, vtotal: 0, vfile: null, verr: '',
+											fmtMB(b) { return (b / 1024 / 1024).toFixed(1) + ' MB'; }
+										}"
+										x-init="
+											$el.addEventListener('htmx:beforeRequest', () => { vbusy = true; vpct = 0; vloaded = 0; verr = ''; });
+											$el.addEventListener('htmx:xhr:progress', e => { if (e.detail && e.detail.lengthComputable) { vloaded = e.detail.loaded; vtotal = e.detail.total; vpct = Math.round(vloaded * 100 / vtotal); } });
+											$el.addEventListener('htmx:afterRequest', e => { vbusy = false; if (e.detail && e.detail.successful) { vfile = null; vpct = 0; $el.querySelector('form')?.reset(); } });
+											$el.addEventListener('htmx:responseError', e => { vbusy = false; verr = (e.detail && e.detail.xhr && e.detail.xhr.responseText) ? e.detail.xhr.responseText.trim() : 'Upload failed.'; });
+											$el.addEventListener('htmx:sendError', () => { vbusy = false; verr = 'Network error during upload.'; });
+										"
+									>
+										<p class="field-label">Upload new version directly into <strong>{ item.App.Label }</strong></p>
+										<form
+											class="ver-upload-form"
+											hx-post="/hattna/upload"
+											hx-encoding="multipart/form-data"
+											hx-target="find .ver-upload-result"
+											hx-swap="innerHTML"
+										>
+											<input type="hidden" name="target_app_id" value={ fmt.Sprintf("%d", item.App.ID) }/>
+											<input
+												class="field-input field-file"
+												type="file"
+												name="apk"
+												accept=".apk"
+												required="required"
+												x-on:change="vfile = $event.target.files[0] || null; verr = '';"
+											/>
+											<button class="pill-btn pill-primary pill-sm" type="submit" x-bind:disabled="vbusy || !vfile">
+												<span x-show="!vbusy">Upload Version</span>
+												<span x-show="vbusy" x-cloak x-text="vpct < 100 ? vpct + '%' : 'Saving…'"></span>
+											</button>
+											<div class="ver-upload-result" aria-live="polite"></div>
+										</form>
+										<div class="upload-progress" x-show="vbusy" x-cloak>
+											<div class="progress-bar">
+												<div class="progress-fill" x-bind:class="vpct >= 100 ? 'progress-fill indeterminate' : 'progress-fill'" x-bind:style="vpct < 100 ? 'width:' + Math.max(vpct, 4) + '%' : ''"></div>
+											</div>
+											<p class="progress-label">
+												<span x-show="vpct < 100" x-text="fmtMB(vloaded) + ' / ' + fmtMB(vtotal) + ' (' + vpct + '%)'"></span>
+												<span x-show="vpct >= 100">Parsing APK &amp; pushing to storage…</span>
+											</p>
+										</div>
+										<div class="alert alert-error" role="alert" x-show="verr" x-cloak x-text="verr"></div>
+									</div>
+
 									if len(item.Versions) == 0 {
 										<p class="muted-note">No APK versions stored. Upload a new APK above or delete this empty entry in the Delete tab.</p>
 									} else {

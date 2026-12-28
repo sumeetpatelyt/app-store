@@ -418,3 +418,66 @@ func TestCommentsSubmitPrivacyAndDelete(t *testing.T) {
 		t.Fatalf("comment not deleted: %+v", comments)
 	}
 }
+
+func TestUploadIntoTargetApp(t *testing.T) {
+	srv := newTestServer(t)
+	h := srv.Routes()
+	cookie := "kstore_admin=" + login(t, h)
+	ctx := t.Context()
+
+	// Seed an existing app with a DIFFERENT package name than the stub parser returns (com.test.demo).
+	targetID, err := srv.Store.UpsertApp(ctx, store.App{
+		PackageName: "com.target.photos",
+		Label:       "Target Photos",
+		IconPath:    "com.target.photos/icon.png",
+		Description: "Existing description",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	fw, _ := mw.CreateFormFile("apk", "cloned-build.apk")
+	fw.Write([]byte("PK\x03\x04cloned-payload"))
+	mw.WriteField("target_app_id", strconv.FormatInt(targetID, 10))
+	mw.Close()
+
+	r := httptest.NewRequest(http.MethodPost, "/hattna/upload", &buf)
+	r.Header.Set("Content-Type", mw.FormDataContentType())
+	r.Header.Set("Cookie", cookie)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, r)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Target Photos") {
+		t.Fatalf("target upload failed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Must NOT create a second app for com.test.demo.
+	apps, _ := srv.Store.ListApps(ctx, "")
+	if len(apps) != 1 || apps[0].ID != targetID {
+		t.Fatalf("expected single target app, got %+v", apps)
+	}
+	if apps[0].Label != "Target Photos" || apps[0].Description != "Existing description" {
+		t.Fatalf("target app metadata unexpectedly overwritten: %+v", apps[0])
+	}
+	vs, _ := srv.Store.ListVersions(ctx, targetID)
+	if len(vs) != 1 || !strings.HasPrefix(vs[0].FilePath, "com.target.photos/") {
+		t.Fatalf("expected version stored under target app package prefix, got %+v", vs)
+	}
+
+	// Invalid target_app_id returns 400.
+	var badBuf bytes.Buffer
+	bmw := multipart.NewWriter(&badBuf)
+	bfw, _ := bmw.CreateFormFile("apk", "x.apk")
+	bfw.Write([]byte("PK\x03\x04x"))
+	bmw.WriteField("target_app_id", "99999")
+	bmw.Close()
+	br := httptest.NewRequest(http.MethodPost, "/hattna/upload", &badBuf)
+	br.Header.Set("Content-Type", bmw.FormDataContentType())
+	br.Header.Set("Cookie", cookie)
+	brec := httptest.NewRecorder()
+	h.ServeHTTP(brec, br)
+	if brec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for missing target_app_id, got %d", brec.Code)
+	}
+}

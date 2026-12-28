@@ -63,6 +63,39 @@ templ Layout(title string, isAdmin bool) {
 						if(s){s.focus();s.select();}
 					}
 				});
+				(function(){
+					if(window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+					document.addEventListener('click',function(e){
+						var btn=e.target&&e.target.closest?e.target.closest('.get-burst-trigger, .pill-get, .featured-cta'):null;
+						if(!btn||btn.disabled)return;
+						btn.classList.remove('get-popping');
+						void btn.offsetWidth;
+						btn.classList.add('get-popping');
+						setTimeout(function(){btn.classList.remove('get-popping');},460);
+						var r=btn.getBoundingClientRect();
+						var cx=r.left+r.width/2,cy=r.top+r.height/2;
+						var ring=document.createElement('span');
+						ring.className='get-ring';
+						ring.style.left=cx+'px';ring.style.top=cy+'px';
+						ring.style.width=Math.max(r.width,52)+'px';
+						ring.style.height=Math.max(r.height,34)+'px';
+						document.body.appendChild(ring);
+						setTimeout(function(){ring.remove();},560);
+						var count=10;
+						for(var i=0;i<count;i++){
+							var sp=document.createElement('span');
+							sp.className='get-spark'+(i%3===0?' alt':'');
+							var ang=(Math.PI*2*i/count)+(Math.random()*0.25-0.125);
+							var dist=34+Math.random()*28;
+							sp.style.left=cx+'px';sp.style.top=cy+'px';
+							sp.style.setProperty('--dx',(Math.cos(ang)*dist).toFixed(1)+'px');
+							sp.style.setProperty('--dy',(Math.sin(ang)*dist-6).toFixed(1)+'px');
+							sp.style.setProperty('--s',(0.75+Math.random()*0.65).toFixed(2));
+							document.body.appendChild(sp);
+							(function(el){setTimeout(function(){el.remove();},620);})(sp);
+						}
+					},true);
+				})();
 			</script>
 		</body>
 	</html>

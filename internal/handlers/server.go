@@ -800,6 +800,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 
 	customLabel := ""
 	description := ""
+	targetAppIDStr := ""
 	haveAPK := false
 	for {
 		part, err := mr.NextPart()
@@ -822,6 +823,11 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 				renderErr(w, http.StatusBadRequest, "upload read failed")
 				return
 			}
+		case "target_app_id":
+			b, err := io.ReadAll(io.LimitReader(part, 32))
+			if err == nil {
+				targetAppIDStr = strings.TrimSpace(string(b))
+			}
 		case "label":
 			b, err := io.ReadAll(io.LimitReader(part, 256))
 			if err == nil {
@@ -841,6 +847,25 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ctx := context.Background()
+	var targetApp *store.App
+	if targetAppIDStr != "" {
+		tid, err := strconv.ParseInt(targetAppIDStr, 10, 64)
+		if err != nil || tid <= 0 {
+			renderErr(w, http.StatusBadRequest, "invalid target app")
+			return
+		}
+		a, err := s.Store.GetAppByID(ctx, tid)
+		if errors.Is(err, store.ErrNotFound) {
+			renderErr(w, http.StatusBadRequest, "target app not found")
+			return
+		} else if err != nil {
+			renderErr(w, http.StatusInternalServerError, "lookup target app failed")
+			return
+		}
+		targetApp = &a
+	}
+
 	info, err := s.Parse(tmpPath)
 	if err != nil {
 		renderErr(w, http.StatusBadRequest, "could not parse APK: "+err.Error())
@@ -850,35 +875,71 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		info.Label = customLabel
 	}
 
-	apkRel, err := s.Files.Save(tmpPath, info.Package, info.VersionCode)
+	storePkg := info.Package
+	displayLabel := info.Label
+	if targetApp != nil {
+		storePkg = targetApp.PackageName
+		displayLabel = targetApp.Label
+	}
+
+	apkRel, err := s.Files.Save(tmpPath, storePkg, info.VersionCode)
 	if err != nil {
-		s.logger.Printf("store apk for %s (code %d): %v", info.Package, info.VersionCode, err)
+		s.logger.Printf("store apk for %s (code %d): %v", storePkg, info.VersionCode, err)
 		renderErr(w, http.StatusInternalServerError, "storing apk failed")
 		return
 	}
 
-	ctx := context.Background()
-	appID, err := s.Store.UpsertApp(ctx, store.App{
-		PackageName: info.Package,
-		Label:       info.Label,
-		IconPath:    "",
-		Description: description,
-	})
-	if err != nil {
-		s.Files.Delete(apkRel)
-		renderErr(w, http.StatusInternalServerError, "saving app failed")
-		return
-	}
+	var appID int64
 	hasIcon := len(info.IconPNG) > 0
-	if hasIcon {
-		iconRel, err := s.Files.SaveIcon(info.Package, info.IconPNG)
-		if err == nil {
-			if _, uerr := s.Store.UpsertApp(ctx, store.App{PackageName: info.Package, IconPath: iconRel}); uerr != nil {
-				s.logger.Printf("icon db update for %s: %v", info.Package, uerr)
+	if targetApp != nil {
+		appID = targetApp.ID
+		// Only update label/description if admin explicitly supplied non-empty overrides.
+		if customLabel != "" || description != "" {
+			if _, uerr := s.Store.UpsertApp(ctx, store.App{
+				PackageName: targetApp.PackageName,
+				Label:       customLabel,
+				Description: description,
+			}); uerr != nil {
+				s.logger.Printf("update target app %s: %v", targetApp.PackageName, uerr)
+			} else if customLabel != "" {
+				displayLabel = customLabel
+			}
+		}
+		// Only attach extracted icon if the target app does not already have one.
+		if targetApp.IconPath == "" && hasIcon {
+			if iconRel, ierr := s.Files.SaveIcon(targetApp.PackageName, info.IconPNG); ierr == nil {
+				if uerr := s.Store.SetAppIcon(ctx, appID, iconRel); uerr != nil {
+					s.logger.Printf("icon db update for %s: %v", targetApp.PackageName, uerr)
+				}
+			} else {
+				hasIcon = false
+				s.logger.Printf("icon save for %s: %v", targetApp.PackageName, ierr)
 			}
 		} else {
-			hasIcon = false
-			s.logger.Printf("icon save for %s: %v", info.Package, err)
+			hasIcon = targetApp.IconPath != ""
+		}
+	} else {
+		appID, err = s.Store.UpsertApp(ctx, store.App{
+			PackageName: info.Package,
+			Label:       info.Label,
+			IconPath:    "",
+			Description: description,
+		})
+		if err != nil {
+			s.Files.Delete(apkRel)
+			renderErr(w, http.StatusInternalServerError, "saving app failed")
+			return
+		}
+		if hasIcon {
+			iconRel, err := s.Files.SaveIcon(info.Package, info.IconPNG)
+			if err == nil {
+				if _, uerr := s.Store.UpsertApp(ctx, store.App{PackageName: info.Package, IconPath: iconRel}); uerr != nil {
+					s.logger.Printf("icon db update for %s: %v", info.Package, uerr)
+				}
+			} else {
+				hasIcon = false
+				s.logger.Printf("icon save for %s: %v", info.Package, err)
+			}
 		}
 	}
 	if _, err := s.Store.AddVersion(ctx, store.Version{
@@ -908,7 +969,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("HX-Trigger", "appsChanged")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := templates.UploadResult(info.Label, info.VersionName, info.Package, hasIcon).Render(r.Context(), w); err != nil {
+	if err := templates.UploadResult(displayLabel, info.VersionName, storePkg, hasIcon).Render(r.Context(), w); err != nil {
 		s.logger.Printf("render upload result: %v", err)
 	}
 }
