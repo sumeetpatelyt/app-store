@@ -1,0 +1,55 @@
+{
+  "name": "kaliya-ops",
+  "description": "Ops agent for Kaliya Store. Handles server health checks, nginx, systemd, deployments, log inspection, and production verification. Read-only on source files.",
+  "prompt": "file://.kiro/agents/kaliya-ops-prompt.md",
+  "model": "claude-sonnet-4-5",
+  "tools": [
+    "fs_read",
+    "execute_bash",
+    "grep",
+    "glob",
+    "web_fetch"
+  ],
+  "toolsSettings": {
+    "execute_bash": {
+      "allowedCommands": [
+        "^sudo systemctl (status|restart|stop|start) kaliya-store$",
+        "^sudo systemctl reload nginx$",
+        "^sudo nginx -t$",
+        "^sudo journalctl ",
+        "^gh run ",
+        "^gh workflow ",
+        "^curl ",
+        "^echo ",
+        "^cat ",
+        "^grep ",
+        "^ls ",
+        "^df ",
+        "^du ",
+        "^ps ",
+        "^sleep ",
+        "^sqlite3 "
+      ],
+      "deniedCommands": [
+        "^rm -rf",
+        "^git reset --hard",
+        "^git push --force",
+        "^sudo rm"
+      ],
+      "denyByDefault": true
+    },
+    "fs_read": {
+      "deniedPaths": [
+        ".env",
+        "/srv/kaliya-store/env"
+      ]
+    }
+  },
+  "resources": [
+    "file://.kiro/steering/project.md",
+    "file://deploy/kaliya-store.service",
+    "file://deploy/nginx-store.kaliya.tech.conf",
+    "file://deploy/env.example"
+  ],
+  "welcomeMessage": "Kaliya Store ops agent ready. I can check server health, inspect logs, trigger deploys, and verify the live site."
+}

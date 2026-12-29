@@ -1,0 +1,66 @@
+{
+  "name": "kaliya-dev",
+  "description": "Full-stack dev agent for Kaliya Store. Writes Go, Templ, CSS, and CI/CD changes, then commits and pushes, watching CI to green.",
+  "prompt": "file://.kiro/agents/kaliya-dev-prompt.md",
+  "model": "claude-sonnet-4-5",
+  "tools": [
+    "fs_read",
+    "fs_write",
+    "execute_bash",
+    "grep",
+    "glob",
+    "code",
+    "web_search",
+    "web_fetch"
+  ],
+  "toolsSettings": {
+    "execute_bash": {
+      "allowedCommands": [
+        "^git ",
+        "^gh ",
+        "^go ",
+        "^make ",
+        "^templ ",
+        "^grep ",
+        "^sed ",
+        "^cat ",
+        "^echo ",
+        "^curl ",
+        "^mkdir ",
+        "^cp ",
+        "^mv ",
+        "^ls ",
+        "^which ",
+        "^sleep ",
+        "^sudo systemctl (status|restart|stop) kaliya-store$",
+        "^sudo nginx -t$",
+        "^sudo systemctl reload nginx$"
+      ],
+      "deniedCommands": [
+        "^rm -rf",
+        "^git reset --hard",
+        "^git push --force"
+      ],
+      "denyByDefault": false
+    },
+    "fs_write": {
+      "deniedPaths": [
+        ".env",
+        "/srv/kaliya-store/env"
+      ]
+    },
+    "fs_read": {
+      "deniedPaths": [
+        ".env",
+        "/srv/kaliya-store/env"
+      ]
+    }
+  },
+  "resources": [
+    "file://.kiro/steering/project.md",
+    "file://.kiro/steering/storage.md",
+    "file://SPEC.md",
+    "file://README.md"
+  ],
+  "welcomeMessage": "Kaliya Store dev agent ready. Tell me what to build, fix, or ship."
+}
