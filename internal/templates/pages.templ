@@ -242,16 +242,12 @@ templ Detail(app store.App, versions []store.Version, comments []store.Comment, 
 									@DownloadButton(versions[0].ID, versions[0].SizeBytes, versions[0].VersionName, "pill-btn pill-primary")
 								</div>
 							}
-							<div
-								class="share-wrap"
-								data-share-title={ app.Label + " — Kaliya Store" }
-								x-data="{ shared: false }"
-							>
+							<div class="share-wrap" x-data={ "shareBtn(" + templ.JSONString(app.Label+" — Kaliya Store") + ")" }>
 								<button
 									type="button"
 									class="pill-btn pill-glass"
 									x-show="!shared"
-									{ templ.Attributes{"x-on:click": templ.JSUnsafeFuncCall(`var url=window.location.href;var title=$el.closest('.share-wrap').dataset.shareTitle;if(navigator.share){navigator.share({title:title,url:url}).catch(function(){});}else{navigator.clipboard.writeText(url).then(function(){shared=true;setTimeout(function(){shared=false;},2000);});}`)}... }
+									x-on:click="share()"
 								>
 									<svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M15 8a3 3 0 10-2.977-2.63l-4.94 2.47a3 3 0 100 4.319l4.94 2.47a3 3 0 10.895-1.789l-4.94-2.47a3.027 3.027 0 000-.74l4.94-2.47C13.456 7.68 14.19 8 15 8z"/></svg>
 									<span>Share</span>
@@ -340,14 +336,15 @@ templ Detail(app store.App, versions []store.Version, comments []store.Comment, 
 			<section class="glass-card detail-section">
 				<h2 class="section-heading">Information</h2>
 				<dl class="info-list">
-					<div class="info-row" data-copy-val={ app.PackageName } x-data="{ copied: false }">
+					<div class="info-row" x-data={ "copyBtn(" + templ.JSONString(app.PackageName) + ")" }>
 						<dt>Package</dt>
 						<dd>
 							<span class="info-pkg">{ app.PackageName }</span>
 							<button
 								type="button"
 								class="copy-btn"
-								{ templ.Attributes{"x-on:click": templ.JSUnsafeFuncCall(`navigator.clipboard.writeText($el.closest('.info-row').dataset.copyVal).then(function(){copied=true;setTimeout(function(){copied=false;},1500);})`), "x-bind:aria-label": templ.JSUnsafeFuncCall(`copied?'Copied!':'Copy package name'`)}... }
+								x-on:click="copy()"
+								x-bind:aria-label="copied ? 'Copied!' : 'Copy package name'"
 							>
 								<span x-show="!copied">Copy</span>
 								<span x-show="copied" x-cloak>✓</span>
@@ -453,19 +450,14 @@ templ CommentsSection(pkg string, comments []store.Comment, isAdmin bool, notice
 	</section>
 }
 
-// DownloadButton renders an Alpine widget with live SSE progress updates.
-// The component data is registered as a named Alpine.data() function in a
-// <script> tag to avoid Templ's HTML-escaping of JS in attribute values.
+// DownloadButton renders an Alpine download widget.
+// All JS lives in web/static/app.js (Alpine.data 'dlWidget') so Templ never
+// puts JavaScript inside HTML attribute values (which it HTML-escapes).
 templ DownloadButton(versionID int64, sizeBytes int64, versionName string, btnClass string) {
-	{{
-		fnName := fmt.Sprintf("dlWidget%d", versionID)
-		scriptContent := fmt.Sprintf(`<script>document.addEventListener('alpine:init',function(){Alpine.data('%s',function(){return{state:'idle',pct:0,sent:0,total:%d,sse:null,start:function(){if(this.state!=='idle'&&this.state!=='error')return;var dlid=crypto.randomUUID?crypto.randomUUID():Date.now().toString(36)+Math.random().toString(36).slice(2);this.state='downloading';this.pct=0;this.sent=0;var url='/download/%d?dlid='+encodeURIComponent(dlid);var a=document.createElement('a');a.href=url;a.download='';a.style.display='none';document.body.appendChild(a);a.click();setTimeout(function(){try{document.body.removeChild(a);}catch(e){}},200);var self=this;this.sse=new EventSource('/progress/'+encodeURIComponent(dlid));this.sse.addEventListener('progress',function(e){var d=JSON.parse(e.data);self.pct=d.pct;self.sent=d.sent;if(d.total)self.total=d.total;if(d.done){self.state='done';self.sse.close();}});this.sse.addEventListener('stale',function(){self.state='done';self.sse.close();});this.sse.addEventListener('done',function(){self.state='done';self.sse.close();});this.sse.onerror=function(){self.sse.close();};setTimeout(function(){if(self.state==='downloading'){self.state='done';if(self.sse)self.sse.close();}},90000);},fmtMB:function(b){return(b/1024/1024).toFixed(1)+' MB';}}});});</script>`, fnName, sizeBytes, versionID)
-	}}
-	@templ.Raw(scriptContent)
 	<div
 		class="dl-widget"
+		x-data={ "dlWidget(" + fmt.Sprintf("%d", versionID) + "," + fmt.Sprintf("%d", sizeBytes) + ")" }
 		data-aria-label={ "Download " + versionName }
-		x-data={ fnName + "()" }
 	>
 		<button
 			type="button"
