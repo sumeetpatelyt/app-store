@@ -2,7 +2,7 @@
   "name": "kaliya-ops",
   "description": "Ops agent for Kaliya Store. Handles server health checks, nginx, systemd, deployments, log inspection, and production verification. Read-only on source files.",
   "prompt": "file://.kiro/agents/kaliya-ops-prompt.md",
-  "model": "claude-sonnet-4-5",
+  "model": "claude-sonnet-4-6",
   "tools": [
     "fs_read",
     "execute_bash",

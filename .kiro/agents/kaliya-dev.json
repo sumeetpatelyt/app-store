@@ -2,7 +2,7 @@
   "name": "kaliya-dev",
   "description": "Full-stack dev agent for Kaliya Store. Writes Go, Templ, CSS, and CI/CD changes, then commits and pushes, watching CI to green.",
   "prompt": "file://.kiro/agents/kaliya-dev-prompt.md",
-  "model": "claude-sonnet-4-5",
+  "model": "claude-sonnet-4-6",
   "tools": [
     "fs_read",
     "fs_write",
