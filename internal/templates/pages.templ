@@ -58,6 +58,19 @@ func avatarGradient(pkg string) string {
 	return palette[int(pkg[0])%len(palette)]
 }
 
+func detailDesc(app store.App, versions []store.Version) string {
+	if app.Description != "" {
+		if len(app.Description) > 160 {
+			return app.Description[:157] + "…"
+		}
+		return app.Description
+	}
+	if len(versions) > 0 {
+		return app.Label + " v" + versions[0].VersionName + " — download the APK on Kaliya Store."
+	}
+	return app.Label + " — download the APK on Kaliya Store."
+}
+
 func iconSrc(pkg string) templ.SafeURL {
 	return templ.SafeURL("/icon/" + pkg)
 }
@@ -127,7 +140,7 @@ templ Grid(apps []store.App, isAdmin bool, isFiltered bool) {
 					if apps[0].IconPath != "" {
 						<img class="hero-tint-bg" src={ iconSrc(apps[0].PackageName) } alt="" aria-hidden="true"/>
 					}
-					<a class="card-hit" href={ appHref(apps[0].PackageName) } aria-label={ "Open " + apps[0].Label }></a>
+					<a class="card-hit" href={ appHref(apps[0].PackageName) } aria-label={ "Open " + apps[0].Label } preload="mouseover"></a>
 					<div class="featured-body">
 						<span class="featured-badge">Latest Release</span>
 						<div class="featured-row">
@@ -168,7 +181,7 @@ templ Grid(apps []store.App, isAdmin bool, isFiltered bool) {
 			<ul class="app-grid">
 				for _, a := range apps {
 					<li class="app-card glass-card">
-						<a class="card-hit" href={ appHref(a.PackageName) } aria-label={ "Open " + a.Label }></a>
+						<a class="card-hit" href={ appHref(a.PackageName) } aria-label={ "Open " + a.Label } preload="mouseover"></a>
 						<div class="app-card-icon-link" aria-hidden="true">
 							if a.IconPath != "" {
 								<img class="app-icon" src={ iconSrc(a.PackageName) } alt="" loading="lazy" width="60" height="60"/>
@@ -197,8 +210,13 @@ templ Grid(apps []store.App, isAdmin bool, isFiltered bool) {
 }
 
 // Detail — iOS App Store glass app detail page.
-templ Detail(app store.App, versions []store.Version, comments []store.Comment, isAdmin bool) {
-	@Layout(app.Label, isAdmin) {
+templ Detail(app store.App, versions []store.Version, comments []store.Comment, isAdmin bool, siteURL string) {
+	@LayoutWithMeta(app.Label, isAdmin, PageMeta{
+		Title:        app.Label + " — Kaliya Store",
+		Description:  detailDesc(app, versions),
+		ImageURL:     siteURL + "/icon/" + app.PackageName,
+		CanonicalURL: siteURL + "/app/" + app.PackageName,
+	}) {
 		<div class="page-wrap detail-wrap">
 			<a class="back-link" href="/">
 				<svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M12.707 5.293a1 1 0 010 1.414L9.414 10l3.293 3.293a1 1 0 01-1.414 1.414l-4-4a1 1 0 010-1.414l4-4a1 1 0 011.414 0z" clip-rule="evenodd"/></svg>

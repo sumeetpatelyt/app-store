@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/sumeetpatelyt/app-store/internal/apkparse"
@@ -23,6 +24,12 @@ func env(key, def string) string {
 }
 
 func config() handlers.Config {
+	versionLimit := 3
+	if v := os.Getenv("VERSION_LIMIT"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			versionLimit = n
+		}
+	}
 	return handlers.Config{
 		ListenAddr:        env("LISTEN_ADDR", "127.0.0.1:8095"),
 		DBPath:            env("DB_PATH", "data/store.db"),
@@ -37,6 +44,7 @@ func config() handlers.Config {
 		R2AccessKeyID:     env("R2_ACCESS_KEY_ID", ""),
 		R2SecretAccessKey: env("R2_SECRET_ACCESS_KEY", ""),
 		R2PublicURL:       env("R2_PUBLIC_URL", ""),
+		VersionLimit:      versionLimit,
 	}
 }
 

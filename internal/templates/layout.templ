@@ -1,8 +1,22 @@
 package templates
 
+// PageMeta carries per-page Open Graph / SEO data injected into <head>.
+// Zero value is safe — Layout renders sensible defaults.
+type PageMeta struct {
+	Title       string // og:title (falls back to page title)
+	Description string // og:description
+	ImageURL    string // absolute URL for og:image (app icon)
+	CanonicalURL string // og:url / canonical link
+}
+
 // Layout — iOS App Store-inspired dark liquid-glass shell.
 // No "Admin" link is ever exposed publicly; admin access is via /hattna.
 templ Layout(title string, isAdmin bool) {
+	@LayoutWithMeta(title, isAdmin, PageMeta{})
+}
+
+// LayoutWithMeta is the full layout with Open Graph meta support.
+templ LayoutWithMeta(title string, isAdmin bool, meta PageMeta) {
 	<!DOCTYPE html>
 	<html lang="en">
 		<head>
@@ -12,14 +26,45 @@ templ Layout(title string, isAdmin bool) {
 			<title>{ title } · Kaliya Store</title>
 			<link rel="stylesheet" href="/static/app.css"/>
 			<link rel="icon" type="image/png" href="/static/logo.png"/>
+			<link rel="apple-touch-icon" href="/static/logo.png"/>
+			<link rel="manifest" href="/manifest.json"/>
+
+			<!-- Open Graph / Twitter cards -->
+			if meta.Title != "" {
+				<meta property="og:title" content={ meta.Title }/>
+				<meta name="twitter:title" content={ meta.Title }/>
+			} else {
+				<meta property="og:title" content={ title + " · Kaliya Store" }/>
+				<meta name="twitter:title" content={ title + " · Kaliya Store" }/>
+			}
+			if meta.Description != "" {
+				<meta name="description" content={ meta.Description }/>
+				<meta property="og:description" content={ meta.Description }/>
+				<meta name="twitter:description" content={ meta.Description }/>
+			}
+			if meta.ImageURL != "" {
+				<meta property="og:image" content={ meta.ImageURL }/>
+				<meta name="twitter:image" content={ meta.ImageURL }/>
+				<meta name="twitter:card" content="summary"/>
+			} else {
+				<meta name="twitter:card" content="summary"/>
+			}
+			if meta.CanonicalURL != "" {
+				<link rel="canonical" href={ meta.CanonicalURL }/>
+				<meta property="og:url" content={ meta.CanonicalURL }/>
+			}
+			<meta property="og:site_name" content="Kaliya Store"/>
+			<meta property="og:type" content="website"/>
+
 			<script src="/static/htmx.min.js"></script>
+			<script src="/static/preload.js"></script>
 			<script defer src="/static/alpine.min.js"></script>
 		</head>
 		<body>
 			<div class="top-scroll-edge" aria-hidden="true"></div>
 			<header class="topbar" role="banner">
 				<div class="topbar-inner">
-					<a class="brand glass-rim" href="/">
+					<a class="brand glass-rim" href="/" preload="mouseover">
 						<img class="brand-logo" src="/static/logo.png" alt="Kaliya Store" width="28" height="28"/>
 						<span class="brand-name">Kaliya Store</span>
 					</a>
@@ -33,12 +78,12 @@ templ Layout(title string, isAdmin bool) {
 					}
 				</div>
 			</header>
-			<main id="main">
+			<main id="main" hx-ext="preload">
 				{ children... }
 			</main>
 			if isAdmin {
 				<nav class="tab-dock" aria-label="Quick navigation">
-					<a class="tab-item" href="/">
+					<a class="tab-item" href="/" preload="mouseover">
 						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg>
 						<span>Apps</span>
 					</a>
@@ -55,7 +100,19 @@ templ Layout(title string, isAdmin bool) {
 			<footer>
 				<p>Kaliya Store · self-hosted APK distribution · 3 versions per app</p>
 			</footer>
+
+			<!-- Scroll-to-top button -->
+			<button
+				id="scroll-top-btn"
+				class="scroll-top-btn"
+				aria-label="Scroll to top"
+				onclick="window.scrollTo({top:0,behavior:'smooth'})"
+			>
+				<svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M14.707 12.707a1 1 0 01-1.414 0L10 9.414l-3.293 3.293a1 1 0 01-1.414-1.414l4-4a1 1 0 011.414 0l4 4a1 1 0 010 1.414z" clip-rule="evenodd"/></svg>
+			</button>
+
 			<script>
+				// Keyboard shortcut: / focuses search
 				document.addEventListener('keydown',function(e){
 					if(e.key==='/'&&e.target.tagName!=='INPUT'&&e.target.tagName!=='TEXTAREA'){
 						e.preventDefault();
@@ -63,6 +120,24 @@ templ Layout(title string, isAdmin bool) {
 						if(s){s.focus();s.select();}
 					}
 				});
+
+				// Scroll-to-top button visibility
+				(function(){
+					var btn=document.getElementById('scroll-top-btn');
+					if(!btn)return;
+					var THRESHOLD=300;
+					function update(){
+						if(window.scrollY>THRESHOLD){
+							btn.classList.add('visible');
+						}else{
+							btn.classList.remove('visible');
+						}
+					}
+					window.addEventListener('scroll',update,{passive:true});
+					update();
+				})();
+
+				// GET button sparkle burst animation
 				(function(){
 					if(window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches)return;
 					document.addEventListener('click',function(e){

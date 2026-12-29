@@ -56,6 +56,9 @@ type Config struct {
 	R2AccessKeyID     string
 	R2SecretAccessKey string
 	R2PublicURL       string
+
+	// VersionLimit is how many versions to keep per app (default 3).
+	VersionLimit int
 }
 
 // Server owns the runtime dependencies. Parse is injectable so tests exercise
@@ -68,6 +71,7 @@ type Server struct {
 	SiteURL     string
 	BackendName string
 	BucketName  string
+	VersionLimit int
 	Parse       func(string) (apkparse.Info, error)
 	logger      *log.Logger
 	commentMu   sync.Mutex
@@ -140,17 +144,22 @@ func New(cfg Config) (*Server, error) {
 	if siteURL == "" {
 		siteURL = "https://store.kaliya.tech"
 	}
+	versionLimit := cfg.VersionLimit
+	if versionLimit <= 0 {
+		versionLimit = 3
+	}
 	return &Server{
-		Store:       st,
-		Files:       files,
-		Auth:        au,
-		Progress:    progress.New(5 * time.Minute),
-		SiteURL:     siteURL,
-		BackendName: backend,
-		BucketName:  bucketName,
-		Parse:       apkparse.Parse,
-		logger:      logger,
-		commentSeen: make(map[string]time.Time),
+		Store:        st,
+		Files:        files,
+		Auth:         au,
+		Progress:     progress.New(5 * time.Minute),
+		SiteURL:      siteURL,
+		BackendName:  backend,
+		BucketName:   bucketName,
+		VersionLimit: versionLimit,
+		Parse:        apkparse.Parse,
+		logger:       logger,
+		commentSeen:  make(map[string]time.Time),
 	}, nil
 }
 
@@ -168,6 +177,9 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /icon/{package}", s.handleIcon)
 	mux.HandleFunc("GET /download/{id}", s.handleDownload)
 	mux.HandleFunc("GET /progress/{dlid}", s.handleProgressSSE)
+	mux.HandleFunc("GET /manifest.json", s.handleManifest)
+	mux.HandleFunc("GET /robots.txt", s.handleRobots)
+	mux.HandleFunc("GET /sitemap.xml", s.handleSitemap)
 
 	// Admin routes registered on both /admin and the secret /hattna prefix.
 	for _, prefix := range []string{"/admin", "/hattna"} {
@@ -251,7 +263,7 @@ func (s *Server) handleDetail(w http.ResponseWriter, r *http.Request) {
 		s.logger.Printf("comments for %s: %v", pkg, err)
 		comments = nil
 	}
-	if err := templates.Detail(app, versions, comments, s.Auth.IsAdmin(r)).Render(r.Context(), w); err != nil {
+	if err := templates.Detail(app, versions, comments, s.Auth.IsAdmin(r), s.SiteURL).Render(r.Context(), w); err != nil {
 		s.logger.Printf("render detail: %v", err)
 	}
 }
@@ -955,7 +967,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	pruned, err := s.Store.PruneVersions(ctx, appID, 3)
+	pruned, err := s.Store.PruneVersions(ctx, appID, s.VersionLimit)
 	if err != nil {
 		s.logger.Printf("prune for app %d: %v", appID, err)
 	}
@@ -993,4 +1005,52 @@ func (s *Server) handleDeleteVersion(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("HX-Trigger", "appsChanged")
 	w.WriteHeader(http.StatusOK)
+}
+
+// handleManifest serves the PWA web app manifest so browsers can offer
+// "Add to Home Screen" and show the store as a standalone installed app.
+func (s *Server) handleManifest(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/manifest+json")
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	fmt.Fprintf(w, `{
+  "name": "Kaliya Store",
+  "short_name": "Kaliya",
+  "description": "Self-hosted APK distribution — browse, search and download apps.",
+  "start_url": "/",
+  "id": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "theme_color": "#000000",
+  "background_color": "#0d1117",
+  "icons": [
+    { "src": "/static/logo.png", "sizes": "1024x1024", "type": "image/png", "purpose": "any maskable" }
+  ],
+  "categories": ["utilities"],
+  "screenshots": []
+}`)
+}
+
+// handleRobots serves robots.txt — allow all crawlers, link to sitemap.
+func (s *Server) handleRobots(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	fmt.Fprintf(w, "User-agent: *\nAllow: /\nDisallow: /hattna\nSitemap: %s/sitemap.xml\n", s.SiteURL)
+}
+
+// handleSitemap generates a minimal XML sitemap listing every public app page.
+func (s *Server) handleSitemap(w http.ResponseWriter, r *http.Request) {
+	apps, err := s.Store.ListPublicApps(r.Context(), "")
+	if err != nil {
+		renderErr(w, http.StatusInternalServerError, "sitemap failed")
+		return
+	}
+	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+	w.Header().Set("Cache-Control", "public, max-age=3600")
+	fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>`+"\n")
+	fmt.Fprintf(w, `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">`+"\n")
+	fmt.Fprintf(w, "  <url><loc>%s/</loc></url>\n", s.SiteURL)
+	for _, a := range apps {
+		fmt.Fprintf(w, "  <url><loc>%s/app/%s</loc></url>\n", s.SiteURL, a.PackageName)
+	}
+	fmt.Fprintf(w, "</urlset>\n")
 }
