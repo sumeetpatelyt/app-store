@@ -146,9 +146,9 @@ templ Grid(apps []store.App, isAdmin bool, isFiltered bool) {
 						<div class="featured-row">
 							<div class="featured-icon-wrap" aria-hidden="true">
 								if apps[0].IconPath != "" {
-									<img class="featured-icon" src={ iconSrc(apps[0].PackageName) } alt="" width="76" height="76"/>
+									<img class="featured-icon" src={ iconSrc(apps[0].PackageName) } alt={ apps[0].Label + " icon" } width="76" height="76" fetchpriority="high"/>
 								} else {
-									<div class="featured-icon avatar" style={ "background:" + avatarGradient(apps[0].PackageName) }>{ initials(apps[0].Label) }</div>
+									<div class="featured-icon avatar" style={ "background:" + avatarGradient(apps[0].PackageName) } aria-label={ apps[0].Label + " icon" }>{ initials(apps[0].Label) }</div>
 								}
 							</div>
 							<div class="featured-meta">
@@ -184,9 +184,9 @@ templ Grid(apps []store.App, isAdmin bool, isFiltered bool) {
 						<a class="card-hit" href={ appHref(a.PackageName) } aria-label={ "Open " + a.Label } preload="mouseover"></a>
 						<div class="app-card-icon-link" aria-hidden="true">
 							if a.IconPath != "" {
-								<img class="app-icon" src={ iconSrc(a.PackageName) } alt="" loading="lazy" width="60" height="60"/>
+								<img class="app-icon" src={ iconSrc(a.PackageName) } alt={ a.Label + " icon" } loading="lazy" width="60" height="60"/>
 							} else {
-								<div class="app-icon avatar" style={ "background:" + avatarGradient(a.PackageName) }>{ initials(a.Label) }</div>
+								<div class="app-icon avatar" style={ "background:" + avatarGradient(a.PackageName) } aria-label={ a.Label + " icon" }>{ initials(a.Label) }</div>
 							}
 						</div>
 						<div class="app-card-info">
@@ -229,9 +229,9 @@ templ Detail(app store.App, versions []store.Version, comments []store.Comment, 
 				}
 				<div class="detail-hero-inner">
 					if app.IconPath != "" {
-						<img class="detail-icon" src={ iconSrc(app.PackageName) } alt="" width="104" height="104"/>
+						<img class="detail-icon" src={ iconSrc(app.PackageName) } alt={ app.Label + " icon" } width="104" height="104" fetchpriority="high"/>
 					} else {
-						<div class="detail-icon avatar" style={ "background:" + avatarGradient(app.PackageName) }>{ initials(app.Label) }</div>
+						<div class="detail-icon avatar" style={ "background:" + avatarGradient(app.PackageName) } aria-label={ app.Label + " icon" }>{ initials(app.Label) }</div>
 					}
 					<div class="detail-meta">
 						<h1 class="detail-title">{ app.Label }</h1>
@@ -718,9 +718,9 @@ templ AdminDashboardBody(view AdminView) {
 						<article class="admin-app-card glass-card" x-data="{ open: false, tab: 'versions' }">
 							<div class="admin-app-top" x-on:click="open = !open" role="button" tabindex="0" x-on:keydown.enter.prevent="open = !open">
 								if item.App.IconPath != "" {
-									<img class="admin-app-icon" src={ iconSrc(item.App.PackageName) } alt="" width="48" height="48"/>
+									<img class="admin-app-icon" src={ iconSrc(item.App.PackageName) } alt={ item.App.Label + " icon" } width="48" height="48" loading="lazy"/>
 								} else {
-									<div class="admin-app-icon avatar" style={ "background:" + avatarGradient(item.App.PackageName) }>{ initials(item.App.Label) }</div>
+									<div class="admin-app-icon avatar" style={ "background:" + avatarGradient(item.App.PackageName) } aria-label={ item.App.Label + " icon" }>{ initials(item.App.Label) }</div>
 								}
 								<div class="admin-app-info">
 									<div class="admin-app-title-row">

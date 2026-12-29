@@ -3,20 +3,17 @@ package templates
 // PageMeta carries per-page Open Graph / SEO data injected into <head>.
 // Zero value is safe — Layout renders sensible defaults.
 type PageMeta struct {
-	Title       string // og:title (falls back to page title)
-	Description string // og:description
-	ImageURL    string // absolute URL for og:image (app icon)
+	Title        string // og:title  (falls back to page title)
+	Description  string // og:description + meta description
+	ImageURL     string // absolute URL for og:image (app icon)
 	CanonicalURL string // og:url / canonical link
 }
 
-// Layout — iOS App Store-inspired dark liquid-glass shell.
-// No "Admin" link is ever exposed publicly; admin access is via /hattna.
-templ Layout(title string, isAdmin bool) {
-	@LayoutWithMeta(title, isAdmin, PageMeta{})
-}
+// shellScripts contains the common inline JS used by both layout variants.
+// Keeping it in one place avoids drift between Layout and LayoutWithMeta.
 
-// LayoutWithMeta is the full layout with Open Graph meta support.
-templ LayoutWithMeta(title string, isAdmin bool, meta PageMeta) {
+// Layout is the standard page shell. All public pages use this.
+templ Layout(title string, isAdmin bool) {
 	<!DOCTYPE html>
 	<html lang="en">
 		<head>
@@ -24,40 +21,18 @@ templ LayoutWithMeta(title string, isAdmin bool, meta PageMeta) {
 			<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"/>
 			<meta name="theme-color" content="#000000"/>
 			<title>{ title } · Kaliya Store</title>
+			<meta name="description" content={ "Kaliya Store — " + title }/>
+			<meta property="og:title" content={ title + " · Kaliya Store" }/>
+			<meta property="og:site_name" content="Kaliya Store"/>
+			<meta property="og:type" content="website"/>
+			<meta name="twitter:card" content="summary"/>
+			<meta name="twitter:title" content={ title + " · Kaliya Store" }/>
 			<link rel="stylesheet" href="/static/app.css"/>
 			<link rel="icon" type="image/png" href="/static/logo.png"/>
 			<link rel="apple-touch-icon" href="/static/logo.png"/>
 			<link rel="manifest" href="/manifest.json"/>
-
-			<!-- Open Graph / Twitter cards -->
-			if meta.Title != "" {
-				<meta property="og:title" content={ meta.Title }/>
-				<meta name="twitter:title" content={ meta.Title }/>
-			} else {
-				<meta property="og:title" content={ title + " · Kaliya Store" }/>
-				<meta name="twitter:title" content={ title + " · Kaliya Store" }/>
-			}
-			if meta.Description != "" {
-				<meta name="description" content={ meta.Description }/>
-				<meta property="og:description" content={ meta.Description }/>
-				<meta name="twitter:description" content={ meta.Description }/>
-			}
-			if meta.ImageURL != "" {
-				<meta property="og:image" content={ meta.ImageURL }/>
-				<meta name="twitter:image" content={ meta.ImageURL }/>
-				<meta name="twitter:card" content="summary"/>
-			} else {
-				<meta name="twitter:card" content="summary"/>
-			}
-			if meta.CanonicalURL != "" {
-				<link rel="canonical" href={ meta.CanonicalURL }/>
-				<meta property="og:url" content={ meta.CanonicalURL }/>
-			}
-			<meta property="og:site_name" content="Kaliya Store"/>
-			<meta property="og:type" content="website"/>
-
-			<script src="/static/htmx.min.js"></script>
-			<script src="/static/preload.js"></script>
+			<script defer src="/static/htmx.min.js"></script>
+			<script defer src="/static/preload.js"></script>
 			<script defer src="/static/alpine.min.js"></script>
 		</head>
 		<body>
@@ -98,79 +73,111 @@ templ LayoutWithMeta(title string, isAdmin bool, meta PageMeta) {
 				</nav>
 			}
 			<footer>
-				<p>Kaliya Store · self-hosted APK distribution · 3 versions per app</p>
+				<p>Kaliya Store &middot; self-hosted APK distribution</p>
 			</footer>
-
-			<!-- Scroll-to-top button -->
-			<button
-				id="scroll-top-btn"
-				class="scroll-top-btn"
-				aria-label="Scroll to top"
-				onclick="window.scrollTo({top:0,behavior:'smooth'})"
-			>
+			<button id="scroll-top-btn" class="scroll-top-btn" aria-label="Scroll to top" onclick="window.scrollTo({top:0,behavior:'smooth'})">
 				<svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M14.707 12.707a1 1 0 01-1.414 0L10 9.414l-3.293 3.293a1 1 0 01-1.414-1.414l4-4a1 1 0 011.414 0l4 4a1 1 0 010 1.414z" clip-rule="evenodd"/></svg>
 			</button>
-
 			<script>
-				// Keyboard shortcut: / focuses search
-				document.addEventListener('keydown',function(e){
-					if(e.key==='/'&&e.target.tagName!=='INPUT'&&e.target.tagName!=='TEXTAREA'){
-						e.preventDefault();
-						var s=document.getElementById('search');
-						if(s){s.focus();s.select();}
-					}
-				});
+				document.addEventListener('keydown',function(e){if(e.key==='/'&&e.target.tagName!=='INPUT'&&e.target.tagName!=='TEXTAREA'){e.preventDefault();var s=document.getElementById('search');if(s){s.focus();s.select();}}});
+				(function(){var b=document.getElementById('scroll-top-btn');if(!b)return;function u(){b.classList.toggle('visible',window.scrollY>300);}window.addEventListener('scroll',u,{passive:true});u();})();
+				(function(){if(window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches)return;document.addEventListener('click',function(e){var b=e.target&&e.target.closest?e.target.closest('.get-burst-trigger,.pill-get,.featured-cta'):null;if(!b||b.disabled)return;b.classList.remove('get-popping');void b.offsetWidth;b.classList.add('get-popping');setTimeout(function(){b.classList.remove('get-popping');},460);var r=b.getBoundingClientRect(),cx=r.left+r.width/2,cy=r.top+r.height/2,ring=document.createElement('span');ring.className='get-ring';ring.style.cssText='left:'+cx+'px;top:'+cy+'px;width:'+Math.max(r.width,52)+'px;height:'+Math.max(r.height,34)+'px';document.body.appendChild(ring);setTimeout(function(){ring.remove();},560);for(var i=0;i<10;i++){var sp=document.createElement('span'),ang=(Math.PI*2*i/10)+(Math.random()*.25-.125),dist=34+Math.random()*28;sp.className='get-spark'+(i%3===0?' alt':'');sp.style.cssText='left:'+cx+'px;top:'+cy+'px';sp.style.setProperty('--dx',(Math.cos(ang)*dist).toFixed(1)+'px');sp.style.setProperty('--dy',(Math.sin(ang)*dist-6).toFixed(1)+'px');sp.style.setProperty('--s',(0.75+Math.random()*.65).toFixed(2));document.body.appendChild(sp);(function(el){setTimeout(function(){el.remove();},620);})(sp);}},true);})();
+			</script>
+		</body>
+	</html>
+}
 
-				// Scroll-to-top button visibility
-				(function(){
-					var btn=document.getElementById('scroll-top-btn');
-					if(!btn)return;
-					var THRESHOLD=300;
-					function update(){
-						if(window.scrollY>THRESHOLD){
-							btn.classList.add('visible');
-						}else{
-							btn.classList.remove('visible');
-						}
+// LayoutWithMeta is Layout plus full Open Graph / SEO meta for detail pages.
+templ LayoutWithMeta(title string, isAdmin bool, meta PageMeta) {
+	<!DOCTYPE html>
+	<html lang="en">
+		<head>
+			<meta charset="utf-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"/>
+			<meta name="theme-color" content="#000000"/>
+			<title>{ title } · Kaliya Store</title>
+			if meta.Description != "" {
+				<meta name="description" content={ meta.Description }/>
+			} else {
+				<meta name="description" content={ "Kaliya Store — " + title }/>
+			}
+			if meta.Title != "" {
+				<meta property="og:title" content={ meta.Title }/>
+				<meta name="twitter:title" content={ meta.Title }/>
+			} else {
+				<meta property="og:title" content={ title + " · Kaliya Store" }/>
+				<meta name="twitter:title" content={ title + " · Kaliya Store" }/>
+			}
+			if meta.Description != "" {
+				<meta property="og:description" content={ meta.Description }/>
+				<meta name="twitter:description" content={ meta.Description }/>
+			}
+			if meta.ImageURL != "" {
+				<meta property="og:image" content={ meta.ImageURL }/>
+				<meta name="twitter:image" content={ meta.ImageURL }/>
+			}
+			if meta.CanonicalURL != "" {
+				<link rel="canonical" href={ meta.CanonicalURL }/>
+				<meta property="og:url" content={ meta.CanonicalURL }/>
+			}
+			<meta property="og:site_name" content="Kaliya Store"/>
+			<meta property="og:type" content="website"/>
+			<meta name="twitter:card" content="summary"/>
+			<link rel="stylesheet" href="/static/app.css"/>
+			<link rel="icon" type="image/png" href="/static/logo.png"/>
+			<link rel="apple-touch-icon" href="/static/logo.png"/>
+			<link rel="manifest" href="/manifest.json"/>
+			<script defer src="/static/htmx.min.js"></script>
+			<script defer src="/static/preload.js"></script>
+			<script defer src="/static/alpine.min.js"></script>
+		</head>
+		<body>
+			<div class="top-scroll-edge" aria-hidden="true"></div>
+			<header class="topbar" role="banner">
+				<div class="topbar-inner">
+					<a class="brand glass-rim" href="/" preload="mouseover">
+						<img class="brand-logo" src="/static/logo.png" alt="Kaliya Store" width="28" height="28"/>
+						<span class="brand-name">Kaliya Store</span>
+					</a>
+					if isAdmin {
+						<nav class="topbar-nav" aria-label="Admin navigation">
+							<a class="nav-pill glass-rim" href="/hattna">
+								<svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M5 4a2 2 0 012-2h6a2 2 0 012 2v1h1a2 2 0 012 2v7a2 2 0 01-2 2H4a2 2 0 01-2-2V7a2 2 0 012-2h1V4zm2 0v1h6V4H7zm3 4a1 1 0 00-1 1v1H8a1 1 0 100 2h1v1a1 1 0 102 0v-1h1a1 1 0 100-2h-1V9a1 1 0 00-1-1z"/></svg>
+								<span>Console</span>
+							</a>
+						</nav>
 					}
-					window.addEventListener('scroll',update,{passive:true});
-					update();
-				})();
-
-				// GET button sparkle burst animation
-				(function(){
-					if(window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches)return;
-					document.addEventListener('click',function(e){
-						var btn=e.target&&e.target.closest?e.target.closest('.get-burst-trigger, .pill-get, .featured-cta'):null;
-						if(!btn||btn.disabled)return;
-						btn.classList.remove('get-popping');
-						void btn.offsetWidth;
-						btn.classList.add('get-popping');
-						setTimeout(function(){btn.classList.remove('get-popping');},460);
-						var r=btn.getBoundingClientRect();
-						var cx=r.left+r.width/2,cy=r.top+r.height/2;
-						var ring=document.createElement('span');
-						ring.className='get-ring';
-						ring.style.left=cx+'px';ring.style.top=cy+'px';
-						ring.style.width=Math.max(r.width,52)+'px';
-						ring.style.height=Math.max(r.height,34)+'px';
-						document.body.appendChild(ring);
-						setTimeout(function(){ring.remove();},560);
-						var count=10;
-						for(var i=0;i<count;i++){
-							var sp=document.createElement('span');
-							sp.className='get-spark'+(i%3===0?' alt':'');
-							var ang=(Math.PI*2*i/count)+(Math.random()*0.25-0.125);
-							var dist=34+Math.random()*28;
-							sp.style.left=cx+'px';sp.style.top=cy+'px';
-							sp.style.setProperty('--dx',(Math.cos(ang)*dist).toFixed(1)+'px');
-							sp.style.setProperty('--dy',(Math.sin(ang)*dist-6).toFixed(1)+'px');
-							sp.style.setProperty('--s',(0.75+Math.random()*0.65).toFixed(2));
-							document.body.appendChild(sp);
-							(function(el){setTimeout(function(){el.remove();},620);})(sp);
-						}
-					},true);
-				})();
+				</div>
+			</header>
+			<main id="main" hx-ext="preload">
+				{ children... }
+			</main>
+			if isAdmin {
+				<nav class="tab-dock" aria-label="Quick navigation">
+					<a class="tab-item" href="/" preload="mouseover">
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg>
+						<span>Apps</span>
+					</a>
+					<a class="tab-item" href="/" x-on:click.prevent="var s=document.getElementById('search');if(s){s.focus();s.scrollIntoView({behavior:'smooth',block:'center'});}else{window.location='/';}">
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L20 20"/></svg>
+						<span>Search</span>
+					</a>
+					<a class="tab-item tab-accent" href="/hattna">
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"/></svg>
+						<span>Admin</span>
+					</a>
+				</nav>
+			}
+			<footer>
+				<p>Kaliya Store &middot; self-hosted APK distribution</p>
+			</footer>
+			<button id="scroll-top-btn" class="scroll-top-btn" aria-label="Scroll to top" onclick="window.scrollTo({top:0,behavior:'smooth'})">
+				<svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M14.707 12.707a1 1 0 01-1.414 0L10 9.414l-3.293 3.293a1 1 0 01-1.414-1.414l4-4a1 1 0 011.414 0l4 4a1 1 0 010 1.414z" clip-rule="evenodd"/></svg>
+			</button>
+			<script>
+				document.addEventListener('keydown',function(e){if(e.key==='/'&&e.target.tagName!=='INPUT'&&e.target.tagName!=='TEXTAREA'){e.preventDefault();var s=document.getElementById('search');if(s){s.focus();s.select();}}});
+				(function(){var b=document.getElementById('scroll-top-btn');if(!b)return;function u(){b.classList.toggle('visible',window.scrollY>300);}window.addEventListener('scroll',u,{passive:true});u();})();
+				(function(){if(window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches)return;document.addEventListener('click',function(e){var b=e.target&&e.target.closest?e.target.closest('.get-burst-trigger,.pill-get,.featured-cta'):null;if(!b||b.disabled)return;b.classList.remove('get-popping');void b.offsetWidth;b.classList.add('get-popping');setTimeout(function(){b.classList.remove('get-popping');},460);var r=b.getBoundingClientRect(),cx=r.left+r.width/2,cy=r.top+r.height/2,ring=document.createElement('span');ring.className='get-ring';ring.style.cssText='left:'+cx+'px;top:'+cy+'px;width:'+Math.max(r.width,52)+'px;height:'+Math.max(r.height,34)+'px';document.body.appendChild(ring);setTimeout(function(){ring.remove();},560);for(var i=0;i<10;i++){var sp=document.createElement('span'),ang=(Math.PI*2*i/10)+(Math.random()*.25-.125),dist=34+Math.random()*28;sp.className='get-spark'+(i%3===0?' alt':'');sp.style.cssText='left:'+cx+'px;top:'+cy+'px';sp.style.setProperty('--dx',(Math.cos(ang)*dist).toFixed(1)+'px');sp.style.setProperty('--dy',(Math.sin(ang)*dist-6).toFixed(1)+'px');sp.style.setProperty('--s',(0.75+Math.random()*.65).toFixed(2));document.body.appendChild(sp);(function(el){setTimeout(function(){el.remove();},620);})(sp);}},true);})();
 			</script>
 		</body>
 	</html>

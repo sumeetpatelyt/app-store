@@ -197,7 +197,14 @@ func (s *Server) Routes() http.Handler {
 	}
 
 	if sub, err := appstore.Static(); err == nil {
-		mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(sub)))
+		staticHandler := http.FileServerFS(sub)
+		mux.Handle("GET /static/", http.StripPrefix("/static/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Long-lived immutable cache for versioned static assets.
+			// All assets are embedded at build time so the hash never changes
+			// within a binary; a redeploy rotates the binary and thus busts cache.
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			staticHandler.ServeHTTP(w, r)
+		})))
 	} else {
 		s.logger.Printf("static assets unavailable: %v", err)
 	}
@@ -207,6 +214,19 @@ func (s *Server) Routes() http.Handler {
 
 func requestLog(l *log.Logger, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Security headers on every response.
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
+		// Permissive CSP: allows inline scripts/styles needed by Alpine.js and
+		// HTMX, and self-hosted fonts/images.  Tighten if a nonce is added later.
+		w.Header().Set("Content-Security-Policy",
+			"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'")
+		// HSTS: tell browsers to always use HTTPS (1 year).
+		if r.Header.Get("X-Forwarded-Proto") == "https" || r.TLS != nil {
+			w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		}
 		next.ServeHTTP(w, r)
 		if r.Method != http.MethodGet {
 			l.Printf("%s %s", r.Method, r.URL.Path)
