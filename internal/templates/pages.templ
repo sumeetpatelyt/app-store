@@ -251,15 +251,7 @@ templ Detail(app store.App, versions []store.Version, comments []store.Comment, 
 									type="button"
 									class="pill-btn pill-glass"
 									x-show="!shared"
-									x-on:click="
-										const url = window.location.href;
-										const title = $el.closest('.share-wrap').dataset.shareTitle;
-										if (navigator.share) {
-											navigator.share({ title: title, url: url }).catch(()=>{});
-										} else {
-											navigator.clipboard.writeText(url).then(() => { shared=true; setTimeout(()=>shared=false,2000) });
-										}
-									"
+									{ templ.Attributes{"x-on:click": templ.JSUnsafeFuncCall(`var url=window.location.href;var title=$el.closest('.share-wrap').dataset.shareTitle;if(navigator.share){navigator.share({title:title,url:url}).catch(function(){});}else{navigator.clipboard.writeText(url).then(function(){shared=true;setTimeout(function(){shared=false;},2000);});}`)}... }
 								>
 									<svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M15 8a3 3 0 10-2.977-2.63l-4.94 2.47a3 3 0 100 4.319l4.94 2.47a3 3 0 10.895-1.789l-4.94-2.47a3.027 3.027 0 000-.74l4.94-2.47C13.456 7.68 14.19 8 15 8z"/></svg>
 									<span>Share</span>
@@ -355,8 +347,7 @@ templ Detail(app store.App, versions []store.Version, comments []store.Comment, 
 							<button
 								type="button"
 								class="copy-btn"
-								x-on:click="navigator.clipboard.writeText($el.closest('.info-row').dataset.copyVal).then(()=>{copied=true;setTimeout(()=>copied=false,1500)})"
-								x-bind:aria-label="copied ? 'Copied!' : 'Copy package name'"
+								{ templ.Attributes{"x-on:click": templ.JSUnsafeFuncCall(`navigator.clipboard.writeText($el.closest('.info-row').dataset.copyVal).then(function(){copied=true;setTimeout(function(){copied=false;},1500);})`), "x-bind:aria-label": templ.JSUnsafeFuncCall(`copied?'Copied!':'Copy package name'`)}... }
 							>
 								<span x-show="!copied">Copy</span>
 								<span x-show="copied" x-cloak>✓</span>
@@ -463,61 +454,40 @@ templ CommentsSection(pkg string, comments []store.Comment, isAdmin bool, notice
 }
 
 // DownloadButton renders an Alpine widget with live SSE progress updates.
-// For R2 downloads the server pre-marks the progress entry as done so the
-// SSE resolves immediately; the bar shows briefly then transitions to "done".
+// The component data is registered as a named Alpine.data() function in a
+// <script> tag to avoid Templ's HTML-escaping of JS in attribute values.
 templ DownloadButton(versionID int64, sizeBytes int64, versionName string, btnClass string) {
+	{{
+		fnName := fmt.Sprintf("dlWidget%d", versionID)
+		script := fmt.Sprintf(`document.addEventListener('alpine:init',function(){Alpine.data('%s',function(){return{state:'idle',pct:0,sent:0,total:%d,sse:null,start:function(){if(this.state!=='idle'&&this.state!=='error')return;var dlid=crypto.randomUUID?crypto.randomUUID():Date.now().toString(36)+Math.random().toString(36).slice(2);this.state='downloading';this.pct=0;this.sent=0;var url='/download/%d?dlid='+encodeURIComponent(dlid);var a=document.createElement('a');a.href=url;a.download='';a.style.display='none';document.body.appendChild(a);a.click();setTimeout(function(){try{document.body.removeChild(a);}catch(e){}},200);var self=this;this.sse=new EventSource('/progress/'+encodeURIComponent(dlid));this.sse.addEventListener('progress',function(e){var d=JSON.parse(e.data);self.pct=d.pct;self.sent=d.sent;if(d.total)self.total=d.total;if(d.done){self.state='done';self.sse.close();}});this.sse.addEventListener('stale',function(){self.state='done';self.sse.close();});this.sse.addEventListener('done',function(){self.state='done';self.sse.close();});this.sse.onerror=function(){self.sse.close();};setTimeout(function(){if(self.state==='downloading'){self.state='done';if(self.sse)self.sse.close();}},90000);},fmtMB:function(b){return(b/1024/1024).toFixed(1)+' MB';}}});});`, fnName, sizeBytes, versionID, versionID)
+	}}
+	<script>@templ.Raw(script)</script>
 	<div
 		class="dl-widget"
 		data-aria-label={ "Download " + versionName }
-		x-data={ fmt.Sprintf(`{
-			state: 'idle',
-			pct: 0, sent: 0, total: %d,
-			sse: null,
-			start() {
-				if (this.state !== 'idle' && this.state !== 'error') return;
-				const dlid = crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36)+Math.random().toString(36).slice(2);
-				this.state = 'downloading'; this.pct = 0; this.sent = 0;
-				const url = '/download/%d?dlid=' + encodeURIComponent(dlid);
-				const a = document.createElement('a');
-				a.href = url; a.download = ''; a.style.display = 'none';
-				document.body.appendChild(a); a.click();
-				setTimeout(() => { try { document.body.removeChild(a); } catch(e){} }, 200);
-				const self = this;
-				this.sse = new EventSource('/progress/' + encodeURIComponent(dlid));
-				this.sse.addEventListener('progress', e => {
-					const d = JSON.parse(e.data);
-					self.pct = d.pct; self.sent = d.sent; self.total = d.total || self.total;
-					if (d.done) { self.state = 'done'; self.sse.close(); }
-				});
-				this.sse.addEventListener('stale', () => { self.state = 'done'; self.sse.close(); });
-				this.sse.addEventListener('done', () => { self.state = 'done'; self.sse.close(); });
-				this.sse.onerror = () => { self.sse.close(); };
-				setTimeout(() => { if (self.state === 'downloading') { self.state = 'done'; if (self.sse) self.sse.close(); } }, 90000);
-			},
-			fmtMB(b) { return (b/1024/1024).toFixed(1) + ' MB'; }
-		}`, sizeBytes, versionID) }
+		x-data={ fnName + "()" }
 	>
 		<button
 			type="button"
 			class={ btnClass + " get-burst-trigger" }
-			x-show="state === 'idle' || state === 'error'"
+			x-show="state==='idle'||state==='error'"
 			x-on:click="start()"
 			x-bind:aria-label="$el.closest('.dl-widget').dataset.ariaLabel"
 		>
-			<span x-show="state === 'idle'">GET</span>
-			<span x-show="state === 'error'" x-cloak>Retry</span>
+			<span x-show="state==='idle'">GET</span>
+			<span x-show="state==='error'" x-cloak>Retry</span>
 		</button>
-		<div class="dl-progress" x-show="state === 'downloading'" x-cloak>
+		<div class="dl-progress" x-show="state==='downloading'" x-cloak>
 			<div class="dl-bar-wrap">
-				<div class="dl-bar-fill" x-bind:style="'width:' + (pct || 2) + '%'"></div>
+				<div class="dl-bar-fill" x-bind:style="'width:'+(pct||2)+'%'"></div>
 			</div>
 			<p class="dl-label">
-				<span x-show="pct > 0" x-text="pct + '%'"></span>
-				<span x-show="pct === 0" x-cloak>Starting…</span>
-				<span class="dl-bytes" x-show="pct > 0" x-cloak x-text="fmtMB(sent) + ' / ' + fmtMB(total)"></span>
+				<span x-show="pct>0" x-text="pct+'%'"></span>
+				<span x-show="pct===0" x-cloak>Starting…</span>
+				<span class="dl-bytes" x-show="pct>0" x-cloak x-text="fmtMB(sent)+' / '+fmtMB(total)"></span>
 			</p>
 		</div>
-		<div class="dl-done" x-show="state === 'done'" x-cloak>
+		<div class="dl-done" x-show="state==='done'" x-cloak>
 			<svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clip-rule="evenodd"/></svg>
 			<span>Download started</span>
 		</div>
