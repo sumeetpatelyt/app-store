@@ -483,12 +483,22 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 	name := downloadFilename(vd.AppLabel, vd.AppPackage, vd.VersionName)
 
 	// R2 path: redirect directly to the public R2 URL (unlimited free egress).
+	// Before redirecting, pre-create a finished progress entry so the SSE
+	// widget resolves to "done" immediately instead of timing out to "error".
 	if pub := s.Files.PublicURL(vd.FilePath); pub != "" {
 		if r.Method == http.MethodGet {
 			if err := s.Store.IncrementDownload(r.Context(), id); err != nil {
 				s.logger.Printf("increment download for %d: %v", id, err)
 			}
 		}
+		// If the client supplied a dlid, mark it done right now so the SSE
+		// endpoint sends a done event immediately instead of timing out.
+		if dlID := r.URL.Query().Get("dlid"); dlIDRe.MatchString(dlID) {
+			if s.Progress.Create(dlID, vd.SizeBytes) {
+				s.Progress.Finish(dlID)
+			}
+		}
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, name))
 		http.Redirect(w, r, pub, http.StatusFound)
 		return
 	}

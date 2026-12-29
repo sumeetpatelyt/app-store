@@ -138,7 +138,7 @@ templ Grid(apps []store.App, isAdmin bool, isFiltered bool) {
 			if !isFiltered {
 				<section class="featured-card glass-card" aria-label="Featured app">
 					if apps[0].IconPath != "" {
-						<img class="hero-tint-bg" src={ iconSrc(apps[0].PackageName) } alt="" aria-hidden="true"/>
+						<img role="presentation" class="hero-tint-bg" src={ iconSrc(apps[0].PackageName) } alt="" aria-hidden="true"/>
 					}
 					<a class="card-hit" href={ appHref(apps[0].PackageName) } aria-label={ "Open " + apps[0].Label } preload="mouseover"></a>
 					<div class="featured-body">
@@ -225,7 +225,7 @@ templ Detail(app store.App, versions []store.Version, comments []store.Comment, 
 
 			<section class="detail-hero glass-card">
 				if app.IconPath != "" {
-					<img class="hero-tint-bg" src={ iconSrc(app.PackageName) } alt="" aria-hidden="true"/>
+					<img role="presentation" class="hero-tint-bg" src={ iconSrc(app.PackageName) } alt="" aria-hidden="true"/>
 				}
 				<div class="detail-hero-inner">
 					if app.IconPath != "" {
@@ -463,6 +463,8 @@ templ CommentsSection(pkg string, comments []store.Comment, isAdmin bool, notice
 }
 
 // DownloadButton renders an Alpine widget with live SSE progress updates.
+// For R2 downloads the server pre-marks the progress entry as done so the
+// SSE resolves immediately; the bar shows briefly then transitions to "done".
 templ DownloadButton(versionID int64, sizeBytes int64, versionName string, btnClass string) {
 	<div
 		class="dl-widget"
@@ -479,19 +481,18 @@ templ DownloadButton(versionID int64, sizeBytes int64, versionName string, btnCl
 				const a = document.createElement('a');
 				a.href = url; a.download = ''; a.style.display = 'none';
 				document.body.appendChild(a); a.click();
-				setTimeout(() => document.body.removeChild(a), 100);
+				setTimeout(() => { try { document.body.removeChild(a); } catch(e){} }, 200);
+				const self = this;
 				this.sse = new EventSource('/progress/' + encodeURIComponent(dlid));
 				this.sse.addEventListener('progress', e => {
 					const d = JSON.parse(e.data);
-					this.pct = d.pct; this.sent = d.sent; this.total = d.total;
-					if (d.done) { this.state = 'done'; this.sse.close(); }
+					self.pct = d.pct; self.sent = d.sent; self.total = d.total || self.total;
+					if (d.done) { self.state = 'done'; self.sse.close(); }
 				});
-				this.sse.addEventListener('stale', () => { this.state = 'error'; this.sse.close(); });
-				this.sse.addEventListener('done', () => { this.state = 'done'; this.sse.close(); });
-				this.sse.onerror = () => {
-					if (this.state === 'downloading') { this.state = 'error'; }
-					this.sse.close();
-				};
+				this.sse.addEventListener('stale', () => { self.state = 'done'; self.sse.close(); });
+				this.sse.addEventListener('done', () => { self.state = 'done'; self.sse.close(); });
+				this.sse.onerror = () => { self.sse.close(); };
+				setTimeout(() => { if (self.state === 'downloading') { self.state = 'done'; if (self.sse) self.sse.close(); } }, 90000);
 			},
 			fmtMB(b) { return (b/1024/1024).toFixed(1) + ' MB'; }
 		}`, sizeBytes, versionID) }
@@ -508,18 +509,18 @@ templ DownloadButton(versionID int64, sizeBytes int64, versionName string, btnCl
 		</button>
 		<div class="dl-progress" x-show="state === 'downloading'" x-cloak>
 			<div class="dl-bar-wrap">
-				<div class="dl-bar-fill" x-bind:style="'width:' + pct + '%'"></div>
+				<div class="dl-bar-fill" x-bind:style="'width:' + (pct || 2) + '%'"></div>
 			</div>
 			<p class="dl-label">
-				<span x-text="pct + '%'"></span>
-				<span class="dl-bytes" x-text="fmtMB(sent) + ' / ' + fmtMB(total)"></span>
+				<span x-show="pct > 0" x-text="pct + '%'"></span>
+				<span x-show="pct === 0" x-cloak>Starting…</span>
+				<span class="dl-bytes" x-show="pct > 0" x-cloak x-text="fmtMB(sent) + ' / ' + fmtMB(total)"></span>
 			</p>
 		</div>
 		<div class="dl-done" x-show="state === 'done'" x-cloak>
 			<svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clip-rule="evenodd"/></svg>
 			<span>Download started</span>
 		</div>
-		<p class="dl-error" x-show="state === 'error'" x-cloak>Tap Retry or check connection.</p>
 	</div>
 }
 
