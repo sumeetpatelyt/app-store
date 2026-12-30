@@ -117,7 +117,14 @@ func (a *Auth) SetSessionCookie(w http.ResponseWriter, r *http.Request) {
 
 // ClearSessionCookie expires the admin session cookie.
 func (a *Auth) ClearSessionCookie(w http.ResponseWriter) {
-	http.SetCookie(w, &http.Cookie{Name: CookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true})
+	http.SetCookie(w, &http.Cookie{
+		Name:     CookieName,
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+	})
 }
 
 // RequireAdmin gates a handler behind a valid session.

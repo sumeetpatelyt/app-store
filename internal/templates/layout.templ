@@ -58,14 +58,13 @@ templ LayoutWithMeta(title string, isAdmin bool, meta PageMeta) {
 			<meta property="og:site_name" content="Kaliya Store"/>
 			<meta property="og:type" content="website"/>
 			<meta name="twitter:card" content="summary"/>
-			<!-- Alpine must load before DOMContentLoaded so x-cloak works -->
-			<script src="/static/alpine.min.js"></script>
-			<!-- HTMX and app logic deferred — do not block first paint -->
+			<!-- All scripts deferred so they run in exact order after <body> exists -->
 			<script defer src="/static/htmx.min.js"></script>
 			<script defer src="/static/preload.js"></script>
 			<script defer src="/static/app.js"></script>
+			<script defer src="/static/alpine.min.js"></script>
 		</head>
-		<body>
+		<body hx-ext="preload">
 			<div class="top-scroll-edge" aria-hidden="true"></div>
 			<header class="topbar" role="banner">
 				<div class="topbar-inner">
@@ -83,11 +82,11 @@ templ LayoutWithMeta(title string, isAdmin bool, meta PageMeta) {
 					}
 				</div>
 			</header>
-			<main id="main" hx-ext="preload">
+			<main id="main">
 				{ children... }
 			</main>
 			if isAdmin {
-				<nav class="tab-dock" aria-label="Quick navigation">
+				<nav class="tab-dock" aria-label="Quick navigation" x-data>
 					<a class="tab-item" href="/" preload="mouseover">
 						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg>
 						<span>Apps</span>
@@ -105,7 +104,7 @@ templ LayoutWithMeta(title string, isAdmin bool, meta PageMeta) {
 			<footer>
 				<p>Kaliya Store &middot; self-hosted APK distribution</p>
 			</footer>
-			<button id="scroll-top-btn" class="scroll-top-btn" aria-label="Scroll to top" onclick="window.scrollTo({top:0,behavior:'smooth'})">
+			<button id="scroll-top-btn" class="scroll-top-btn" type="button" aria-label="Scroll to top">
 				<svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M14.707 12.707a1 1 0 01-1.414 0L10 9.414l-3.293 3.293a1 1 0 01-1.414-1.414l4-4a1 1 0 011.414 0l4 4a1 1 0 010 1.414z" clip-rule="evenodd"/></svg>
 			</button>
 			<script>

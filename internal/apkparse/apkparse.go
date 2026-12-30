@@ -366,6 +366,9 @@ func parseManifestIconIDs(buf []byte) []uint32 {
 				attrStart := int(binary.LittleEndian.Uint16(buf[pos+24:]))
 				attrSize := int(binary.LittleEndian.Uint16(buf[pos+26:]))
 				attrCnt := int(binary.LittleEndian.Uint16(buf[pos+28:]))
+				if attrSize < 20 {
+					break
+				}
 				for i := 0; i < attrCnt; i++ {
 					ap := pos + 16 + attrStart + i*attrSize
 					if ap+20 > pos+csz {
@@ -651,6 +654,10 @@ func compositeAdaptiveIcon(xmlData []byte, tbl *arscTable, files map[string]*zip
 				attrStart := int(binary.LittleEndian.Uint16(xmlData[pos+24:]))
 				attrSize := int(binary.LittleEndian.Uint16(xmlData[pos+26:]))
 				attrCnt := int(binary.LittleEndian.Uint16(xmlData[pos+28:]))
+				if attrSize < 20 {
+					pos += csz
+					continue
+				}
 				for i := 0; i < attrCnt; i++ {
 					ap := pos + 16 + attrStart + i*attrSize
 					if ap+20 > pos+csz {

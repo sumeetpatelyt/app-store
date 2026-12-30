@@ -144,6 +144,9 @@ func TestDownloadCounterAndVersionGet(t *testing.T) {
 	if err != nil || vd.Downloads != 1 || vd.AppLabel != "DL" || vd.AppPackage != "com.example.dl" {
 		t.Fatalf("getversion: vd=%+v err=%v", vd, err)
 	}
+	if vd.UploadedAt.IsZero() {
+		t.Fatalf("expected non-zero UploadedAt timestamp")
+	}
 	if err := s.IncrementDownload(ctx, 9999); err != ErrNotFound {
 		t.Fatalf("want ErrNotFound, got %v", err)
 	}

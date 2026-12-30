@@ -10,10 +10,11 @@ type AdminApp struct {
 
 // AdminView carries everything rendered by the /hattna admin console.
 type AdminView struct {
-	Stats       store.Stats
-	Apps        []AdminApp
-	BackendName string // "r2" or "local"
-	BucketName  string // R2 bucket name or local directory basename
-	Notice      string // optional flash message after HTMX mutation
-	NoticeErr   bool
+	Stats        store.Stats
+	Apps         []AdminApp
+	BackendName  string // "r2" or "local"
+	BucketName   string // R2 bucket name or local directory basename
+	VersionLimit int    // configured retention limit per app
+	Notice       string // optional flash message after HTMX mutation
+	NoticeErr    bool
 }

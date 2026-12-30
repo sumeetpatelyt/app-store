@@ -98,8 +98,28 @@ func TestPublicPagesAndAuthGate(t *testing.T) {
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "Kaliya Store") {
 		t.Fatalf("index: code=%d body=%s", w.Code, w.Body.String())
 	}
-	if !strings.Contains(w.Body.String(), "htmx.min.js") || !strings.Contains(w.Body.String(), "alpine.min.js") {
-		t.Fatal("layout must load vendored htmx/alpine")
+	if !strings.Contains(w.Body.String(), "htmx.min.js") || !strings.Contains(w.Body.String(), "alpine.min.js") || !strings.Contains(w.Body.String(), "app.js") {
+		t.Fatal("layout must load vendored htmx/app/alpine")
+	}
+	body := w.Body.String()
+	if idxApp, idxAlpine := strings.Index(body, `defer src="/static/app.js"`), strings.Index(body, `defer src="/static/alpine.min.js"`); idxApp < 0 || idxAlpine < 0 || idxApp > idxAlpine {
+		t.Fatal("app.js must be deferred before deferred alpine.min.js")
+	}
+	if csp := w.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "'unsafe-eval'") {
+		t.Fatalf("CSP must allow 'unsafe-eval' for Alpine.js, got %q", csp)
+	}
+	// /admin must not leak the secret /hattna prefix via redirect.
+	w = do(t, h, http.MethodGet, "/admin", "", nil)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("/admin should 404 (not leak /hattna), got %d", w.Code)
+	}
+	w = do(t, h, http.MethodGet, "/manifest.json", "", nil)
+	if w.Code != 200 || !strings.Contains(w.Header().Get("Content-Type"), "manifest+json") {
+		t.Fatalf("manifest: code=%d ct=%s", w.Code, w.Header().Get("Content-Type"))
+	}
+	w = do(t, h, http.MethodGet, "/robots.txt", "", nil)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "Disallow: /hattna") {
+		t.Fatalf("robots.txt: code=%d body=%s", w.Code, w.Body.String())
 	}
 	w = do(t, h, http.MethodGet, "/static/app.css", "", nil)
 	if w.Code != 200 || !strings.Contains(w.Header().Get("Content-Type"), "css") {
@@ -218,6 +238,13 @@ func TestUploadFlowVersionsDownloadPruneDelete(t *testing.T) {
 	w = do(t, h, http.MethodGet, "/app/com.test.demo", "", nil)
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "1.2.3") {
 		t.Fatalf("detail page: code=%d", w.Code)
+	}
+	if !strings.Contains(w.Body.String(), `shareBtn($el.dataset.shareTitle)`) || !strings.Contains(w.Body.String(), `copyBtn($el.dataset.copyVal)`) || !strings.Contains(w.Body.String(), `dlWidget(`) {
+		t.Fatal("detail page missing Alpine component wiring")
+	}
+	w = do(t, h, http.MethodGet, "/sitemap.xml", "", nil)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "/app/com.test.demo") {
+		t.Fatalf("sitemap.xml: code=%d body=%s", w.Code, w.Body.String())
 	}
 	w = do(t, h, http.MethodGet, "/icon/com.test.demo", "", nil)
 	if w.Code != 200 || w.Body.String() != "png-bytes" {

@@ -6,9 +6,7 @@
 document.addEventListener('alpine:init', function () {
 
   /* ── Download widget ──────────────────────────────────────────
-     Usage: x-data="dlWidget(versionId, totalBytes)"
-     The two arguments come from data-version-id and data-total-bytes
-     on the wrapper element, read inside init(). */
+     Usage: x-data="dlWidget(versionId, totalBytes)" */
   Alpine.data('dlWidget', function (versionId, totalBytes) {
     return {
       state: 'idle',
@@ -16,12 +14,25 @@ document.addEventListener('alpine:init', function () {
       sent: 0,
       total: totalBytes || 0,
       sse: null,
+      timer: null,
+
+      cleanup: function () {
+        if (this.sse) {
+          try { this.sse.close(); } catch (e) {}
+          this.sse = null;
+        }
+        if (this.timer) {
+          clearTimeout(this.timer);
+          this.timer = null;
+        }
+      },
 
       start: function () {
         if (this.state !== 'idle' && this.state !== 'error') return;
         var self = this;
-        var dlid = crypto.randomUUID
-          ? crypto.randomUUID()
+        self.cleanup();
+        var dlid = (window.crypto && typeof window.crypto.randomUUID === 'function')
+          ? window.crypto.randomUUID()
           : Date.now().toString(36) + Math.random().toString(36).slice(2);
 
         self.state = 'downloading';
@@ -44,37 +55,38 @@ document.addEventListener('alpine:init', function () {
         self.sse = new EventSource('/progress/' + encodeURIComponent(dlid));
 
         self.sse.addEventListener('progress', function (e) {
-          var d = JSON.parse(e.data);
-          self.pct = d.pct;
-          self.sent = d.sent;
+          var d;
+          try { d = JSON.parse(e.data); } catch (err) { return; }
+          self.pct = Math.max(0, Math.min(100, d.pct || 0));
+          self.sent = d.sent || 0;
           if (d.total) self.total = d.total;
-          if (d.done) { self.state = 'done'; self.sse.close(); }
+          if (d.done) { self.state = 'done'; self.cleanup(); }
         });
 
         /* stale = server timed out waiting; download already started → done */
         self.sse.addEventListener('stale', function () {
           self.state = 'done';
-          self.sse.close();
+          self.cleanup();
         });
 
         self.sse.addEventListener('done', function () {
           self.state = 'done';
-          self.sse.close();
+          self.cleanup();
         });
 
         /* onerror: just close — don't set error state; the download
            browser dialog already appeared */
         self.sse.onerror = function () {
-          self.sse.close();
+          self.cleanup();
           /* Only mark done if still downloading (R2 redirect case) */
           if (self.state === 'downloading') self.state = 'done';
         };
 
         /* 90 s safety net */
-        setTimeout(function () {
+        self.timer = setTimeout(function () {
           if (self.state === 'downloading') {
             self.state = 'done';
-            if (self.sse) self.sse.close();
+            self.cleanup();
           }
         }, 90000);
       },
@@ -86,7 +98,7 @@ document.addEventListener('alpine:init', function () {
   });
 
   /* ── Share button ─────────────────────────────────────────────
-     Usage: x-data="shareBtn(title)" */
+     Usage: x-data="shareBtn($el.dataset.shareTitle)" */
   Alpine.data('shareBtn', function (title) {
     return {
       shared: false,
@@ -95,27 +107,28 @@ document.addEventListener('alpine:init', function () {
         var url = window.location.href;
         if (navigator.share) {
           navigator.share({ title: title, url: url }).catch(function () {});
-        } else {
+        } else if (navigator.clipboard && navigator.clipboard.writeText) {
           navigator.clipboard.writeText(url).then(function () {
             self.shared = true;
             setTimeout(function () { self.shared = false; }, 2000);
-          });
+          }).catch(function () {});
         }
       }
     };
   });
 
   /* ── Copy-to-clipboard button ─────────────────────────────────
-     Usage: x-data="copyBtn(text)" */
+     Usage: x-data="copyBtn($el.dataset.copyVal)" */
   Alpine.data('copyBtn', function (text) {
     return {
       copied: false,
       copy: function () {
         var self = this;
+        if (!navigator.clipboard || !navigator.clipboard.writeText) return;
         navigator.clipboard.writeText(text).then(function () {
           self.copied = true;
           setTimeout(function () { self.copied = false; }, 1500);
-        });
+        }).catch(function () {});
       }
     };
   });
@@ -129,6 +142,7 @@ document.addEventListener('alpine:init', function () {
   var btn = document.getElementById('scroll-top-btn');
   if (!btn) return;
   function update() { btn.classList.toggle('visible', window.scrollY > 300); }
+  btn.addEventListener('click', function () { window.scrollTo({ top: 0, behavior: 'smooth' }); });
   window.addEventListener('scroll', update, { passive: true });
   update();
 })();

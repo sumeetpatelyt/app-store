@@ -60,8 +60,9 @@ func avatarGradient(pkg string) string {
 
 func detailDesc(app store.App, versions []store.Version) string {
 	if app.Description != "" {
-		if len(app.Description) > 160 {
-			return app.Description[:157] + "…"
+		r := []rune(app.Description)
+		if len(r) > 160 {
+			return string(r[:157]) + "…"
 		}
 		return app.Description
 	}
@@ -69,6 +70,13 @@ func detailDesc(app store.App, versions []store.Version) string {
 		return app.Label + " v" + versions[0].VersionName + " — download the APK on Kaliya Store."
 	}
 	return app.Label + " — download the APK on Kaliya Store."
+}
+
+func versionLimitOrDefault(n int) int {
+	if n <= 0 {
+		return 3
+	}
+	return n
 }
 
 func iconSrc(pkg string) templ.SafeURL {
@@ -242,7 +250,7 @@ templ Detail(app store.App, versions []store.Version, comments []store.Comment, 
 									@DownloadButton(versions[0].ID, versions[0].SizeBytes, versions[0].VersionName, "pill-btn pill-primary")
 								</div>
 							}
-							<div class="share-wrap" x-data={ "shareBtn(" + templ.JSONString(app.Label+" — Kaliya Store") + ")" }>
+							<div class="share-wrap" data-share-title={ app.Label + " — Kaliya Store" } x-data="shareBtn($el.dataset.shareTitle)">
 								<button
 									type="button"
 									class="pill-btn pill-glass"
@@ -336,7 +344,7 @@ templ Detail(app store.App, versions []store.Version, comments []store.Comment, 
 			<section class="glass-card detail-section">
 				<h2 class="section-heading">Information</h2>
 				<dl class="info-list">
-					<div class="info-row" x-data={ "copyBtn(" + templ.JSONString(app.PackageName) + ")" }>
+					<div class="info-row" data-copy-val={ app.PackageName } x-data="copyBtn($el.dataset.copyVal)">
 						<dt>Package</dt>
 						<dd>
 							<span class="info-pkg">{ app.PackageName }</span>
@@ -552,7 +560,7 @@ templ Admin(view AdminView) {
 				}"
 				x-init="
 					$el.addEventListener('htmx:beforeRequest', () => { busy = true; pct = 0; loaded = 0; errMsg = ''; });
-					$el.addEventListener('htmx:xhr:progress', e => { if (e.detail && e.detail.lengthComputable) { loaded = e.detail.loaded; total = e.detail.total; pct = Math.round(loaded * 100 / total); } });
+					$el.addEventListener('htmx:xhr:progress', e => { if (e.detail && e.detail.lengthComputable && e.detail.total > 0) { loaded = e.detail.loaded; total = e.detail.total; pct = Math.round(loaded * 100 / total); } });
 					$el.addEventListener('htmx:afterRequest', e => { busy = false; if (e.detail && e.detail.successful) { file = null; pct = 0; const fi = document.getElementById('apk-input'); if (fi) fi.value = ''; document.getElementById('upload-form')?.reset(); } });
 					$el.addEventListener('htmx:responseError', e => { busy = false; errMsg = (e.detail && e.detail.xhr && e.detail.xhr.responseText) ? e.detail.xhr.responseText.trim() : 'Upload failed. Please try again.'; });
 					$el.addEventListener('htmx:sendError', () => { busy = false; errMsg = 'Network error during upload.'; });
@@ -691,7 +699,7 @@ templ AdminDashboardBody(view AdminView) {
 										if item.App.VersionCount == 0 {
 											<span class="meta-chip chip-warn">0 versions</span>
 										} else {
-											<span class="meta-chip">{ fmt.Sprintf("%d/3 ver", item.App.VersionCount) }</span>
+											<span class="meta-chip">{ fmt.Sprintf("%d/%d ver", item.App.VersionCount, versionLimitOrDefault(view.VersionLimit)) }</span>
 										}
 										if item.App.IconPath == "" {
 											<span class="meta-chip chip-muted">No icon</span>
@@ -745,7 +753,7 @@ templ AdminDashboardBody(view AdminView) {
 										}"
 										x-init="
 											$el.addEventListener('htmx:beforeRequest', () => { vbusy = true; vpct = 0; vloaded = 0; verr = ''; });
-											$el.addEventListener('htmx:xhr:progress', e => { if (e.detail && e.detail.lengthComputable) { vloaded = e.detail.loaded; vtotal = e.detail.total; vpct = Math.round(vloaded * 100 / vtotal); } });
+											$el.addEventListener('htmx:xhr:progress', e => { if (e.detail && e.detail.lengthComputable && e.detail.total > 0) { vloaded = e.detail.loaded; vtotal = e.detail.total; vpct = Math.round(vloaded * 100 / vtotal); } });
 											$el.addEventListener('htmx:afterRequest', e => { vbusy = false; if (e.detail && e.detail.successful) { vfile = null; vpct = 0; $el.querySelector('form')?.reset(); } });
 											$el.addEventListener('htmx:responseError', e => { vbusy = false; verr = (e.detail && e.detail.xhr && e.detail.xhr.responseText) ? e.detail.xhr.responseText.trim() : 'Upload failed.'; });
 											$el.addEventListener('htmx:sendError', () => { vbusy = false; verr = 'Network error during upload.'; });

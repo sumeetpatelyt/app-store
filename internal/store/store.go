@@ -211,6 +211,25 @@ SELECT a.id, a.package_name, a.label, a.icon_path, a.description, a.created_at,
 	COALESCE((SELECT SUM(v.size_bytes) FROM versions v WHERE v.app_id = a.id), 0) AS total_size_bytes
 FROM apps a `
 
+func parseSQLiteTime(s string) time.Time {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return time.Time{}
+	}
+	for _, layout := range []string{
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02 15:04:05",
+		"2006-01-02T15:04:05",
+		"2006-01-02 15:04:05Z07:00",
+	} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.UTC()
+		}
+	}
+	return time.Time{}
+}
+
 func scanApp(row interface{ Scan(...any) error }) (App, error) {
 	var a App
 	var created string
@@ -219,7 +238,7 @@ func scanApp(row interface{ Scan(...any) error }) (App, error) {
 	if err != nil {
 		return a, err
 	}
-	a.CreatedAt, _ = time.Parse("2006-01-02 15:04:05", strings.TrimSpace(created))
+	a.CreatedAt = parseSQLiteTime(created)
 	return a, nil
 }
 
@@ -393,7 +412,7 @@ FROM versions WHERE app_id = ? ORDER BY version_code DESC, id DESC`, appID)
 			&v.FilePath, &v.SHA256, &uploaded, &v.Downloads); err != nil {
 			return nil, err
 		}
-		v.UploadedAt, _ = time.Parse("2006-01-02 15:04:05", strings.TrimSpace(uploaded))
+		v.UploadedAt = parseSQLiteTime(uploaded)
 		out = append(out, v)
 	}
 	return out, rows.Err()
@@ -475,7 +494,7 @@ func (s *Store) GetVersion(ctx context.Context, id int64) (VersionDetail, error)
 	if err != nil {
 		return vd, err
 	}
-	vd.UploadedAt, _ = time.Parse("2006-01-02 15:04:05", strings.TrimSpace(uploaded))
+	vd.UploadedAt = parseSQLiteTime(uploaded)
 	return vd, nil
 }
 
@@ -523,7 +542,7 @@ RETURNING id, created_at`, c.AppID, c.Author, c.Body, c.IPAddress).Scan(&c.ID, &
 	if err != nil {
 		return Comment{}, err
 	}
-	c.CreatedAt, _ = time.Parse("2006-01-02 15:04:05", strings.TrimSpace(created))
+	c.CreatedAt = parseSQLiteTime(created)
 	return c, nil
 }
 
@@ -543,7 +562,7 @@ FROM comments WHERE app_id = ? ORDER BY id DESC`, appID)
 		if err := rows.Scan(&c.ID, &c.AppID, &c.Author, &c.Body, &c.IPAddress, &created); err != nil {
 			return nil, err
 		}
-		c.CreatedAt, _ = time.Parse("2006-01-02 15:04:05", strings.TrimSpace(created))
+		c.CreatedAt = parseSQLiteTime(created)
 		out = append(out, c)
 	}
 	return out, rows.Err()

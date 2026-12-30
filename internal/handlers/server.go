@@ -5,6 +5,7 @@ package handlers
 import (
 	"bytes"
 	"context"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"image"
@@ -14,6 +15,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -38,6 +40,9 @@ const maxUploadBytes = 4 << 30 // 4 GiB
 
 // maxIconBytes bounds a custom admin icon upload.
 const maxIconBytes = 2 << 20 // 2 MiB
+
+// maxIconDim bounds decoded custom icon width/height to prevent image bombs.
+const maxIconDim = 4096
 
 // Config carries environment-derived settings into the server.
 type Config struct {
@@ -64,18 +69,19 @@ type Config struct {
 // Server owns the runtime dependencies. Parse is injectable so tests exercise
 // the upload flow with a stub parser instead of a real APK.
 type Server struct {
-	Store       *store.Store
-	Files       storage.Backend // may be *storage.Storage or *storage.R2
-	Auth        *auth.Auth
-	Progress    *progress.Map
-	SiteURL     string
-	BackendName string
-	BucketName  string
+	Store        *store.Store
+	Files        storage.Backend // may be *storage.Storage or *storage.R2
+	Auth         *auth.Auth
+	Progress     *progress.Map
+	SiteURL      string
+	BackendName  string
+	BucketName   string
+	TempDir      string
 	VersionLimit int
-	Parse       func(string) (apkparse.Info, error)
-	logger      *log.Logger
-	commentMu   sync.Mutex
-	commentSeen map[string]time.Time
+	Parse        func(string) (apkparse.Info, error)
+	logger       *log.Logger
+	commentMu    sync.Mutex
+	commentSeen  map[string]time.Time
 }
 
 // New builds a Server from configuration.
@@ -106,6 +112,10 @@ func New(cfg Config) (*Server, error) {
 	var bucketName string
 	switch backend {
 	case "r2":
+		if err := os.MkdirAll(cfg.APKDir, 0o755); err != nil {
+			st.Close()
+			return nil, fmt.Errorf("handlers: create temp dir: %w", err)
+		}
 		r2, err := storage.NewR2(storage.R2Config{
 			AccountID:       cfg.R2AccountID,
 			Bucket:          cfg.R2Bucket,
@@ -156,6 +166,7 @@ func New(cfg Config) (*Server, error) {
 		SiteURL:      siteURL,
 		BackendName:  backend,
 		BucketName:   bucketName,
+		TempDir:      cfg.APKDir,
 		VersionLimit: versionLimit,
 		Parse:        apkparse.Parse,
 		logger:       logger,
@@ -181,20 +192,20 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /robots.txt", s.handleRobots)
 	mux.HandleFunc("GET /sitemap.xml", s.handleSitemap)
 
-	// Admin routes registered on both /admin and the secret /hattna prefix.
-	for _, prefix := range []string{"/admin", "/hattna"} {
-		mux.HandleFunc("GET "+prefix+"/login", s.handleLoginForm)
-		mux.HandleFunc("POST "+prefix+"/login", s.handleLoginPost)
-		mux.HandleFunc("POST "+prefix+"/logout", s.handleLogout)
-		mux.HandleFunc("GET "+prefix, s.Auth.RequireAdmin(s.handleAdmin))
-		mux.HandleFunc("GET "+prefix+"/apps", s.Auth.RequireAdmin(s.handleAdminApps))
-		mux.HandleFunc("POST "+prefix+"/upload", s.Auth.RequireAdmin(s.handleUpload))
-		mux.HandleFunc("POST "+prefix+"/app/{id}", s.Auth.RequireAdmin(s.handleUpdateApp))
-		mux.HandleFunc("POST "+prefix+"/app/{id}/icon", s.Auth.RequireAdmin(s.handleUploadIcon))
-		mux.HandleFunc("DELETE "+prefix+"/app/{id}", s.Auth.RequireAdmin(s.handleDeleteApp))
-		mux.HandleFunc("DELETE "+prefix+"/version/{id}", s.Auth.RequireAdmin(s.handleDeleteVersion))
-		mux.HandleFunc("DELETE "+prefix+"/comment/{id}", s.Auth.RequireAdmin(s.handleDeleteComment))
-	}
+	// Admin routes registered only on the secret /hattna prefix so /admin
+	// never leaks the secret login URL via a redirect.
+	const prefix = "/hattna"
+	mux.HandleFunc("GET "+prefix+"/login", s.handleLoginForm)
+	mux.HandleFunc("POST "+prefix+"/login", s.handleLoginPost)
+	mux.HandleFunc("POST "+prefix+"/logout", s.handleLogout)
+	mux.HandleFunc("GET "+prefix, s.Auth.RequireAdmin(s.handleAdmin))
+	mux.HandleFunc("GET "+prefix+"/apps", s.Auth.RequireAdmin(s.handleAdminApps))
+	mux.HandleFunc("POST "+prefix+"/upload", s.Auth.RequireAdmin(s.handleUpload))
+	mux.HandleFunc("POST "+prefix+"/app/{id}", s.Auth.RequireAdmin(s.handleUpdateApp))
+	mux.HandleFunc("POST "+prefix+"/app/{id}/icon", s.Auth.RequireAdmin(s.handleUploadIcon))
+	mux.HandleFunc("DELETE "+prefix+"/app/{id}", s.Auth.RequireAdmin(s.handleDeleteApp))
+	mux.HandleFunc("DELETE "+prefix+"/version/{id}", s.Auth.RequireAdmin(s.handleDeleteVersion))
+	mux.HandleFunc("DELETE "+prefix+"/comment/{id}", s.Auth.RequireAdmin(s.handleDeleteComment))
 
 	if sub, err := appstore.Static(); err == nil {
 		staticHandler := http.FileServerFS(sub)
@@ -219,10 +230,11 @@ func requestLog(l *log.Logger, next http.Handler) http.Handler {
 		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
 		w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
-		// Permissive CSP: allows inline scripts/styles needed by Alpine.js and
-		// HTMX, and self-hosted fonts/images.  Tighten if a nonce is added later.
+		// CSP: standard Alpine.js v3 compiles x-* expressions with AsyncFunction,
+		// which requires 'unsafe-eval'. Inline script/style are allowed for the
+		// keyboard-shortcut snippet and dynamic width/background styles.
 		w.Header().Set("Content-Security-Policy",
-			"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'")
+			"default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'")
 		// HSTS: tell browsers to always use HTTPS (1 year).
 		if r.Header.Get("X-Forwarded-Proto") == "https" || r.TLS != nil {
 			w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
@@ -350,8 +362,8 @@ func (s *Server) handleAddComment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	author := strings.TrimSpace(r.PostFormValue("author"))
-	if len(author) > 80 {
-		author = author[:80]
+	if ar := []rune(author); len(ar) > 80 {
+		author = string(ar[:80])
 	}
 	body := strings.TrimSpace(r.PostFormValue("body"))
 	isAdmin := s.Auth.IsAdmin(r)
@@ -592,6 +604,11 @@ func (s *Server) handleProgressSSE(w http.ResponseWriter, r *http.Request) {
 			pct := 0
 			if e.Total > 0 {
 				pct = int(e.Sent * 100 / e.Total)
+				if pct > 100 {
+					pct = 100
+				} else if pct < 0 {
+					pct = 0
+				}
 			}
 			if e.Sent > 0 {
 				lastProgress = time.Now()
@@ -660,12 +677,13 @@ func (s *Server) buildAdminView(ctx context.Context, notice string, noticeErr bo
 		items = append(items, templates.AdminApp{App: a, Versions: vs})
 	}
 	return templates.AdminView{
-		Stats:       stats,
-		Apps:        items,
-		BackendName: s.BackendName,
-		BucketName:  s.BucketName,
-		Notice:      notice,
-		NoticeErr:   noticeErr,
+		Stats:        stats,
+		Apps:         items,
+		BackendName:  s.BackendName,
+		BucketName:   s.BucketName,
+		VersionLimit: s.VersionLimit,
+		Notice:       notice,
+		NoticeErr:    noticeErr,
 	}, nil
 }
 
@@ -738,57 +756,64 @@ func (s *Server) handleUploadIcon(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	renderNotice := func(msg string, isErr bool) {
+		view, berr := s.buildAdminView(r.Context(), msg, isErr)
+		if berr != nil {
+			s.logger.Printf("build admin view after icon upload: %v", berr)
+			renderErr(w, http.StatusInternalServerError, msg)
+			return
+		}
+		templates.AdminDashboardBody(view).Render(r.Context(), w)
+	}
+
 	r.Body = http.MaxBytesReader(w, r.Body, maxIconBytes+64<<10)
 	if err := r.ParseMultipartForm(maxIconBytes + 64<<10); err != nil {
-		view, _ := s.buildAdminView(r.Context(), "Icon must be under 2 MB.", true)
-		templates.AdminDashboardBody(view).Render(r.Context(), w)
+		renderNotice("Icon must be under 2 MB.", true)
 		return
 	}
 	f, _, err := r.FormFile("icon")
 	if err != nil {
-		view, _ := s.buildAdminView(r.Context(), "Missing icon file.", true)
-		templates.AdminDashboardBody(view).Render(r.Context(), w)
+		renderNotice("Missing icon file.", true)
 		return
 	}
 	defer f.Close()
 
 	raw, err := io.ReadAll(io.LimitReader(f, maxIconBytes+1))
 	if err != nil || int64(len(raw)) > maxIconBytes {
-		view, _ := s.buildAdminView(r.Context(), "Icon file exceeds 2 MB limit.", true)
-		templates.AdminDashboardBody(view).Render(r.Context(), w)
+		renderNotice("Icon file exceeds 2 MB limit.", true)
+		return
+	}
+	cfgImg, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil {
+		renderNotice("Unsupported image format (use PNG, JPEG, or WebP).", true)
+		return
+	}
+	if cfgImg.Width <= 0 || cfgImg.Height <= 0 || cfgImg.Width > maxIconDim || cfgImg.Height > maxIconDim {
+		renderNotice(fmt.Sprintf("Icon dimensions must be at most %dx%d px.", maxIconDim, maxIconDim), true)
 		return
 	}
 	img, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
-		view, _ := s.buildAdminView(r.Context(), "Unsupported image format (use PNG, JPEG, or WebP).", true)
-		templates.AdminDashboardBody(view).Render(r.Context(), w)
+		renderNotice("Unsupported image format (use PNG, JPEG, or WebP).", true)
 		return
 	}
 	var buf bytes.Buffer
 	if err := png.Encode(&buf, img); err != nil {
-		view, _ := s.buildAdminView(r.Context(), "Could not encode icon as PNG.", true)
-		templates.AdminDashboardBody(view).Render(r.Context(), w)
+		renderNotice("Could not encode icon as PNG.", true)
 		return
 	}
 	iconKey, err := s.Files.SaveIcon(app.PackageName, buf.Bytes())
 	if err != nil {
 		s.logger.Printf("custom icon save for %s: %v", app.PackageName, err)
-		view, _ := s.buildAdminView(r.Context(), "Failed to store icon.", true)
-		templates.AdminDashboardBody(view).Render(r.Context(), w)
+		renderNotice("Failed to store icon.", true)
 		return
 	}
 	if err := s.Store.SetAppIcon(r.Context(), id, iconKey); err != nil {
 		s.logger.Printf("custom icon db update for %s: %v", app.PackageName, err)
-		view, _ := s.buildAdminView(r.Context(), "Failed to update icon record.", true)
-		templates.AdminDashboardBody(view).Render(r.Context(), w)
+		renderNotice("Failed to update icon record.", true)
 		return
 	}
-	view, err := s.buildAdminView(r.Context(), "Updated icon for "+app.Label+".", false)
-	if err != nil {
-		renderErr(w, http.StatusInternalServerError, "reload failed")
-		return
-	}
-	templates.AdminDashboardBody(view).Render(r.Context(), w)
+	renderNotice("Updated icon for "+app.Label+".", false)
 }
 
 func (s *Server) handleDeleteApp(w http.ResponseWriter, r *http.Request) {
@@ -829,7 +854,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tmp, err := os.CreateTemp("", "kstore-upload-*.apk")
+	tmp, err := os.CreateTemp(s.TempDir, "kstore-upload-*.apk")
 	if err != nil {
 		renderErr(w, http.StatusInternalServerError, "temp file failed")
 		return
@@ -1078,9 +1103,14 @@ func (s *Server) handleSitemap(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "public, max-age=3600")
 	fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>`+"\n")
 	fmt.Fprintf(w, `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">`+"\n")
-	fmt.Fprintf(w, "  <url><loc>%s/</loc></url>\n", s.SiteURL)
+	writeLoc := func(raw string) {
+		fmt.Fprint(w, "  <url><loc>")
+		_ = xml.EscapeText(w, []byte(raw))
+		fmt.Fprint(w, "</loc></url>\n")
+	}
+	writeLoc(s.SiteURL + "/")
 	for _, a := range apps {
-		fmt.Fprintf(w, "  <url><loc>%s/app/%s</loc></url>\n", s.SiteURL, a.PackageName)
+		writeLoc(s.SiteURL + "/app/" + url.PathEscape(a.PackageName))
 	}
 	fmt.Fprintf(w, "</urlset>\n")
 }

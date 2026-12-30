@@ -1493,7 +1493,7 @@ a:focus-visible, button:focus-visible, input:focus-visible, textarea:focus-visib
 }
 .scroll-top-btn:hover { background: rgba(255,255,255,.18); }
 .scroll-top-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-/* When admin bottom bar is visible, lift above it */
-@media (max-width: 639px) {
-  .scroll-top-btn { bottom: calc(72px + var(--safe-b)); }
+/* When admin bottom bar is visible (<=767px), lift above it */
+@media (max-width: 767px) {
+  .scroll-top-btn { bottom: calc(88px + var(--safe-b)); }
 }
