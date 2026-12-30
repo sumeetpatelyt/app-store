@@ -104,11 +104,14 @@ func (a *Auth) IsAdmin(r *http.Request) bool {
 }
 
 // SetSessionCookie writes the admin session cookie.
+// MaxAge is set to match the token's expiry so the browser persists the
+// cookie across restarts instead of dropping it at session end.
 func (a *Auth) SetSessionCookie(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     CookieName,
 		Value:    a.Token(time.Now()),
 		Path:     "/",
+		MaxAge:   int(a.maxAge.Seconds()),
 		HttpOnly: true,
 		Secure:   r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https",
 		SameSite: http.SameSiteLaxMode,
