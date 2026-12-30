@@ -11,7 +11,9 @@ type PageMeta struct {
 
 // Layout is the standard page shell used by all public pages.
 templ Layout(title string, isAdmin bool) {
-	@LayoutWithMeta(title, isAdmin, PageMeta{})
+	@LayoutWithMeta(title, isAdmin, PageMeta{}) {
+		{ children... }
+	}
 }
 
 // LayoutWithMeta is Layout plus full Open Graph / SEO meta.
