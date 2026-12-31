@@ -180,3 +180,54 @@ document.addEventListener('alpine:init', function () {
     }
   }, true);
 })();
+
+
+/* ── Analytics time-on-page beacon ───────────────────────────── */
+(function () {
+  /* Read the page key injected by the layout template.
+     <meta name="analytics-page" content="/app/com.example.foo">
+     If the tag is absent or empty this page is not tracked — admin
+     pages and other non-public routes never emit this tag. */
+  var metaTag = document.querySelector('meta[name="analytics-page"]');
+  if (!metaTag) return;
+  var pageKey = (metaTag.getAttribute('content') || '').trim();
+  if (!pageKey) return;
+
+  var startTime = Date.now();
+  var sent = false;
+
+  function sendBeacon() {
+    if (sent) return;
+    var ms = Date.now() - startTime;
+    /* Ignore sub-second visits (tab switching noise, pre-renders, etc.) */
+    if (ms < 1000) return;
+    sent = true;
+    var body = 'page_key=' + encodeURIComponent(pageKey) +
+               '&duration_ms=' + encodeURIComponent(String(ms));
+    /* navigator.sendBeacon is fire-and-forget; the browser queues the
+       POST even as the page is unloading. Fall back to fetch on the
+       rare browser that lacks it. */
+    if (typeof navigator.sendBeacon === 'function') {
+      navigator.sendBeacon('/beacon', new Blob([body], { type: 'application/x-www-form-urlencoded' }));
+    } else {
+      try {
+        fetch('/beacon', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: body,
+          keepalive: true
+        });
+      } catch (e) {}
+    }
+  }
+
+  /* Primary trigger: fires when the tab is hidden (switch tabs, minimise,
+     navigate away). This covers the vast majority of real departures. */
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'hidden') sendBeacon();
+  });
+
+  /* Secondary trigger: catches mobile browsers that freeze tabs without
+     firing visibilitychange, and desktop page unloads. */
+  window.addEventListener('pagehide', sendBeacon);
+})();
