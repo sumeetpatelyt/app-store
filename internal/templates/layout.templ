@@ -7,6 +7,10 @@ type PageMeta struct {
 	Description  string
 	ImageURL     string
 	CanonicalURL string
+	// AnalyticsKey is the page_key passed to the client-side beacon so it
+	// can POST the correct key to /beacon. Leave empty to disable tracking
+	// for a page (admin routes, login, etc.).
+	AnalyticsKey string
 }
 
 // Layout is the standard page shell used by all public pages.
@@ -26,6 +30,9 @@ templ LayoutWithMeta(title string, isAdmin bool, meta PageMeta) {
 			<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"/>
 			<meta name="theme-color" content="#000000"/>
 			<title>{ title } · Kaliya Store</title>
+			if meta.AnalyticsKey != "" {
+				<meta name="analytics-page" content={ meta.AnalyticsKey }/>
+			}
 			if meta.Description != "" {
 				<meta name="description" content={ meta.Description }/>
 			} else {
@@ -96,6 +103,10 @@ templ LayoutWithMeta(title string, isAdmin bool, meta PageMeta) {
 					<a class="tab-item" href="/" x-on:click.prevent="var s=document.getElementById('search');if(s){s.focus();s.scrollIntoView({behavior:'smooth',block:'center'});}else{window.location='/';}">
 						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L20 20"/></svg>
 						<span>Search</span>
+					</a>
+					<a class="tab-item" href="/hattna/analytics">
+						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18"/><path d="M7 16l4-4 4 4 4-6"/></svg>
+						<span>Analytics</span>
 					</a>
 					<a class="tab-item tab-accent" href="/hattna">
 						<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"/></svg>

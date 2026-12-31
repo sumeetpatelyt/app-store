@@ -87,9 +87,32 @@ func appHref(pkg string) templ.SafeURL {
 	return templ.SafeURL("/app/" + pkg)
 }
 
+// fmtDuration converts milliseconds to a human-readable string like "1m 23s"
+// or "45s". Zero returns "—".
+func fmtDuration(ms int64) string {
+	if ms <= 0 {
+		return "—"
+	}
+	s := ms / 1000
+	if s < 60 {
+		return fmt.Sprintf("%ds", s)
+	}
+	return fmt.Sprintf("%dm %ds", s/60, s%60)
+}
+
+// truncatePageKey shortens a long page key for display, keeping it readable.
+// "/app/com.very.long.package.name" → "/app/com.very.long…"
+func truncatePageKey(key string, max int) string {
+	r := []rune(key)
+	if len(r) <= max {
+		return key
+	}
+	return string(r[:max-1]) + "…"
+}
+
 // Index — home listing with glass search pill, featured hero card, and responsive app list.
 templ Index(apps []store.App, query string, isAdmin bool) {
-	@Layout("Apps", isAdmin) {
+	@LayoutWithMeta("Apps", isAdmin, PageMeta{AnalyticsKey: "/"}) {
 		<div class="page-wrap">
 			<div class="page-header">
 				<div>
@@ -224,6 +247,7 @@ templ Detail(app store.App, versions []store.Version, comments []store.Comment, 
 		Description:  detailDesc(app, versions),
 		ImageURL:     siteURL + "/icon/" + app.PackageName,
 		CanonicalURL: siteURL + "/app/" + app.PackageName,
+		AnalyticsKey: "/app/" + app.PackageName,
 	}) {
 		<div class="page-wrap detail-wrap">
 			<a class="back-link" href="/">
@@ -891,4 +915,115 @@ templ UploadResult(label, versionName, pkg string, hasIcon bool) {
 			. <a href={ appHref(pkg) }>View →</a>
 		</span>
 	</div>
+}
+
+// AnalyticsPage — rolling-30-day analytics panel for the admin console.
+templ AnalyticsPage(view AnalyticsView) {
+	@Layout("Analytics", true) {
+		<div class="page-wrap admin-wrap">
+			<div class="admin-header">
+				<div>
+					<p class="eyebrow">Insights</p>
+					<h1 class="page-title">Analytics</h1>
+				</div>
+				<div class="admin-header-actions">
+					<span class="muted-tag">Rolling 30 days · { view.Since.UTC().Format("2 Jan") } – today</span>
+					<a class="pill-btn pill-glass pill-sm" href="/hattna">← Console</a>
+				</div>
+			</div>
+
+			<!-- Summary cards -->
+			<section class="stats-grid" aria-label="Analytics summary">
+				<div class="stat-card glass-card">
+					<span class="stat-label">Unique Visitors</span>
+					<span class="stat-val">{ fmt.Sprintf("%d", view.Summary.UniqueVisitors) }</span>
+				</div>
+				<div class="stat-card glass-card">
+					<span class="stat-label">Page Views</span>
+					<span class="stat-val">{ fmt.Sprintf("%d", view.Summary.TotalPageViews) }</span>
+				</div>
+				<div class="stat-card glass-card">
+					<span class="stat-label">Avg Time on Page</span>
+					<span class="stat-val">{ fmtDuration(view.Summary.AvgDurationMs) }</span>
+				</div>
+			</section>
+
+			<!-- Top pages -->
+			<section class="glass-card detail-section analytics-section">
+				<div class="section-bar">
+					<h2 class="section-heading">Top Pages</h2>
+					<span class="section-count">by unique visits</span>
+				</div>
+				if len(view.TopPages) == 0 {
+					<p class="muted-note">No page visits recorded yet.</p>
+				} else {
+					<div class="analytics-table-wrap">
+						<table class="analytics-table">
+							<thead>
+								<tr>
+									<th class="at-page">Page</th>
+									<th class="at-num">Unique Visits</th>
+									<th class="at-num">Avg Time</th>
+								</tr>
+							</thead>
+							<tbody>
+								for _, p := range view.TopPages {
+									<tr>
+										<td class="at-page">
+											<span class="at-key" title={ p.PageKey }>{ truncatePageKey(p.PageKey, 48) }</span>
+										</td>
+										<td class="at-num">{ fmt.Sprintf("%d", p.UniqueVisits) }</td>
+										<td class="at-num">{ fmtDuration(p.AvgDurationMs) }</td>
+									</tr>
+								}
+							</tbody>
+						</table>
+					</div>
+				}
+			</section>
+
+			<!-- Per-app breakdown -->
+			<section class="glass-card detail-section analytics-section">
+				<div class="section-bar">
+					<h2 class="section-heading">Apps</h2>
+					<span class="section-count">visits &amp; downloads</span>
+				</div>
+				if len(view.AppStats) == 0 {
+					<p class="muted-note">No app activity recorded yet.</p>
+				} else {
+					<ul class="analytics-app-list">
+						for _, a := range view.AppStats {
+							<li class="analytics-app-row glass-card">
+								<div class="analytics-app-icon-wrap" aria-hidden="true">
+									if a.IconPath != "" {
+										<img class="admin-app-icon" src={ iconSrc(a.PackageName) } alt={ a.Label + " icon" } width="44" height="44" loading="lazy"/>
+									} else {
+										<div class="admin-app-icon avatar" style={ "background:" + avatarGradient(a.PackageName) }>{ initials(a.Label) }</div>
+									}
+								</div>
+								<div class="analytics-app-info">
+									<span class="analytics-app-name">{ a.Label }</span>
+									<span class="analytics-app-pkg">{ a.PackageName }</span>
+								</div>
+								<div class="analytics-app-stats">
+									<span class="analytics-stat-chip">
+										<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 1a7 7 0 100 14A7 7 0 008 1zM7 4h2v5H7V4zm0 6h2v2H7v-2z"/></svg>
+										{ fmt.Sprintf("%d visits", a.UniqueVisits) }
+									</span>
+									<span class="analytics-stat-chip">
+										<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 12l-4-4h2.5V3h3v5H12L8 12zM3 13h10v1.5H3V13z"/></svg>
+										{ fmt.Sprintf("%d dl", a.Downloads) }
+									</span>
+									<span class="analytics-stat-chip">
+										<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 1a7 7 0 100 14A7 7 0 008 1zm.75 3.5v4.19l2.78 2.78-1.06 1.06L7.25 9.31V4.5h1.5z"/></svg>
+										{ fmtDuration(a.AvgDurationMs) }
+									</span>
+								</div>
+							</li>
+						}
+					</ul>
+				}
+			</section>
+		</div>
+	}
 }
