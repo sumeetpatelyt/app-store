@@ -245,3 +245,187 @@ func TestCommentsLifecycle(t *testing.T) {
 		t.Fatalf("expected ErrNotFound, got %v", err)
 	}
 }
+
+func TestAnalyticsRecordAndDedup(t *testing.T) {
+	s := openTemp(t)
+	ctx := t.Context()
+
+	today := "2026-12-31"
+	yesterday := "2026-12-30"
+
+	// First visit: should insert.
+	if err := s.RecordVisit(ctx, "/", "hash-ip1", today); err != nil {
+		t.Fatalf("first RecordVisit: %v", err)
+	}
+	// Second call with same (page, ip, date) must be silently ignored.
+	if err := s.RecordVisit(ctx, "/", "hash-ip1", today); err != nil {
+		t.Fatalf("duplicate RecordVisit should not error: %v", err)
+	}
+	// Different IP same page same day counts separately.
+	if err := s.RecordVisit(ctx, "/", "hash-ip2", today); err != nil {
+		t.Fatalf("second ip RecordVisit: %v", err)
+	}
+	// Same IP, same page, different day counts separately.
+	if err := s.RecordVisit(ctx, "/", "hash-ip1", yesterday); err != nil {
+		t.Fatalf("yesterday RecordVisit: %v", err)
+	}
+
+	since := time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)
+	sum, err := s.GetAnalyticsSummary(ctx, since)
+	if err != nil {
+		t.Fatalf("GetAnalyticsSummary: %v", err)
+	}
+	// Two distinct IP hashes visited today.
+	if sum.UniqueVisitors != 2 {
+		t.Errorf("unique visitors: want 2, got %d", sum.UniqueVisitors)
+	}
+	// Two rows exist for today (the third is yesterday, filtered out by since).
+	if sum.TotalPageViews != 2 {
+		t.Errorf("total page views: want 2, got %d", sum.TotalPageViews)
+	}
+}
+
+func TestAnalyticsDurationUpdate(t *testing.T) {
+	s := openTemp(t)
+	ctx := t.Context()
+
+	date := "2026-12-31"
+	if err := s.RecordVisit(ctx, "/app/com.test", "hash-x", date); err != nil {
+		t.Fatalf("RecordVisit: %v", err)
+	}
+
+	// First beacon: 5000 ms.
+	if err := s.UpdateDuration(ctx, "/app/com.test", "hash-x", date, 5000); err != nil {
+		t.Fatalf("UpdateDuration 5000: %v", err)
+	}
+	// Second beacon with lower value must NOT overwrite (MAX semantics).
+	if err := s.UpdateDuration(ctx, "/app/com.test", "hash-x", date, 2000); err != nil {
+		t.Fatalf("UpdateDuration 2000: %v", err)
+	}
+	// Third beacon with higher value MUST overwrite.
+	if err := s.UpdateDuration(ctx, "/app/com.test", "hash-x", date, 9000); err != nil {
+		t.Fatalf("UpdateDuration 9000: %v", err)
+	}
+
+	// Beacon for a row that doesn't exist must not error or insert.
+	if err := s.UpdateDuration(ctx, "/app/com.test", "hash-nonexistent", date, 1000); err != nil {
+		t.Fatalf("UpdateDuration nonexistent row: %v", err)
+	}
+
+	since := time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)
+	sum, err := s.GetAnalyticsSummary(ctx, since)
+	if err != nil {
+		t.Fatalf("GetAnalyticsSummary: %v", err)
+	}
+	if sum.AvgDurationMs != 9000 {
+		t.Errorf("avg duration: want 9000, got %d", sum.AvgDurationMs)
+	}
+}
+
+func TestAnalyticsTopPages(t *testing.T) {
+	s := openTemp(t)
+	ctx := t.Context()
+
+	date := "2026-12-31"
+	pages := []struct {
+		page string
+		ips  []string
+	}{
+		{"/app/com.a", []string{"ip1", "ip2", "ip3"}},
+		{"/app/com.b", []string{"ip1", "ip2"}},
+		{"/", []string{"ip1"}},
+	}
+	for _, p := range pages {
+		for _, ip := range p.ips {
+			if err := s.RecordVisit(ctx, p.page, ip, date); err != nil {
+				t.Fatalf("RecordVisit %s %s: %v", p.page, ip, err)
+			}
+		}
+	}
+
+	since := time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)
+	top, err := s.GetTopPages(ctx, since, 10)
+	if err != nil {
+		t.Fatalf("GetTopPages: %v", err)
+	}
+	if len(top) != 3 {
+		t.Fatalf("want 3 top pages, got %d", len(top))
+	}
+	if top[0].PageKey != "/app/com.a" || top[0].UniqueVisits != 3 {
+		t.Errorf("top[0]: want /app/com.a with 3 visits, got %+v", top[0])
+	}
+	if top[1].PageKey != "/app/com.b" || top[1].UniqueVisits != 2 {
+		t.Errorf("top[1]: want /app/com.b with 2 visits, got %+v", top[1])
+	}
+	if top[2].PageKey != "/" || top[2].UniqueVisits != 1 {
+		t.Errorf("top[2]: want / with 1 visit, got %+v", top[2])
+	}
+}
+
+func TestAnalyticsGetAppAnalytics(t *testing.T) {
+	s := openTemp(t)
+	ctx := t.Context()
+
+	appID, _ := s.UpsertApp(ctx, App{PackageName: "com.example.visited", Label: "Visited App"})
+	_, _ = s.UpsertApp(ctx, App{PackageName: "com.example.novisit", Label: "Unvisited App"})
+
+	vid, _ := s.AddVersion(ctx, Version{AppID: appID, VersionCode: 1, VersionName: "1.0", FilePath: "com.example.visited/1.apk"})
+	_ = s.IncrementDownload(ctx, vid)
+	_ = s.IncrementDownload(ctx, vid)
+
+	date := "2026-12-31"
+	for _, ip := range []string{"ip1", "ip2"} {
+		_ = s.RecordVisit(ctx, "/app/com.example.visited", ip, date)
+	}
+
+	since := time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)
+	stats, err := s.GetAppAnalytics(ctx, since)
+	if err != nil {
+		t.Fatalf("GetAppAnalytics: %v", err)
+	}
+	// Only the visited/downloaded app should appear; the unvisited one has no downloads either.
+	if len(stats) != 1 {
+		t.Fatalf("want 1 app stat, got %d: %+v", len(stats), stats)
+	}
+	if stats[0].PackageName != "com.example.visited" {
+		t.Errorf("wrong package: %s", stats[0].PackageName)
+	}
+	if stats[0].UniqueVisits != 2 {
+		t.Errorf("unique visits: want 2, got %d", stats[0].UniqueVisits)
+	}
+	if stats[0].Downloads != 2 {
+		t.Errorf("downloads: want 2, got %d", stats[0].Downloads)
+	}
+}
+
+func TestAnalyticsPrune(t *testing.T) {
+	s := openTemp(t)
+	ctx := t.Context()
+
+	// Insert rows across three different dates.
+	for _, d := range []string{"2026-10-01", "2026-11-15", "2026-12-31"} {
+		if err := s.RecordVisit(ctx, "/", "hash-ip1", d); err != nil {
+			t.Fatalf("RecordVisit %s: %v", d, err)
+		}
+	}
+
+	// Prune everything before 2026-12-01 (should remove 2 rows).
+	cutoff := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	n, err := s.PruneAnalytics(ctx, cutoff)
+	if err != nil {
+		t.Fatalf("PruneAnalytics: %v", err)
+	}
+	if n != 2 {
+		t.Errorf("pruned rows: want 2, got %d", n)
+	}
+
+	// Only the Dec 31 row should remain.
+	since := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	sum, err := s.GetAnalyticsSummary(ctx, since)
+	if err != nil {
+		t.Fatalf("GetAnalyticsSummary after prune: %v", err)
+	}
+	if sum.TotalPageViews != 1 {
+		t.Errorf("total page views after prune: want 1, got %d", sum.TotalPageViews)
+	}
+}

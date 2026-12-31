@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sumeetpatelyt/app-store/internal/apkparse"
 	"github.com/sumeetpatelyt/app-store/internal/storage"
@@ -506,5 +507,127 @@ func TestUploadIntoTargetApp(t *testing.T) {
 	h.ServeHTTP(brec, br)
 	if brec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for missing target_app_id, got %d", brec.Code)
+	}
+}
+
+func TestAnalyticsMiddlewareRecordsVisits(t *testing.T) {
+	srv := newTestServer(t)
+	h := srv.Routes()
+	ctx := t.Context()
+
+	// Seed an app so /app/{pkg} returns 200.
+	appID, err := srv.Store.UpsertApp(ctx, store.App{PackageName: "com.test.track", Label: "Track"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.Store.AddVersion(ctx, store.Version{
+		AppID: appID, VersionCode: 1, VersionName: "1.0", FilePath: "com.test.track/1.apk",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// GET / should record a visit.
+	do(t, h, http.MethodGet, "/", "", map[string]string{"X-Real-IP": "10.0.0.1"})
+	do(t, h, http.MethodGet, "/", "", map[string]string{"X-Real-IP": "10.0.0.2"})
+	// Same IP twice on same day — dedup should mean only 1 unique visitor from 10.0.0.1.
+	do(t, h, http.MethodGet, "/", "", map[string]string{"X-Real-IP": "10.0.0.1"})
+
+	// GET /app/{pkg} should record a visit.
+	do(t, h, http.MethodGet, "/app/com.test.track", "", map[string]string{"X-Real-IP": "10.0.0.3"})
+
+	// HTMX fragment request must NOT be recorded.
+	do(t, h, http.MethodGet, "/apps?q=track", "", map[string]string{
+		"HX-Request": "true",
+		"X-Real-IP":  "10.0.0.4",
+	})
+
+	// Admin page must NOT be recorded.
+	do(t, h, http.MethodGet, "/hattna/login", "", map[string]string{"X-Real-IP": "10.0.0.5"})
+
+	// Static asset must NOT be recorded.
+	do(t, h, http.MethodGet, "/static/app.css", "", map[string]string{"X-Real-IP": "10.0.0.6"})
+
+	// Give the fire-and-forget goroutines a moment to complete.
+	time.Sleep(50 * time.Millisecond)
+
+	since := time.Now().UTC().AddDate(0, 0, -1)
+	sum, err := srv.Store.GetAnalyticsSummary(ctx, since)
+	if err != nil {
+		t.Fatalf("GetAnalyticsSummary: %v", err)
+	}
+	// 10.0.0.1 and 10.0.0.2 on "/", 10.0.0.3 on "/app/..." = 3 unique visitors.
+	if sum.UniqueVisitors != 3 {
+		t.Errorf("unique visitors: want 3, got %d", sum.UniqueVisitors)
+	}
+	// 3 total rows (dedup means 10.0.0.1's second "/" visit was ignored).
+	if sum.TotalPageViews != 3 {
+		t.Errorf("total page views: want 3, got %d", sum.TotalPageViews)
+	}
+}
+
+func TestBeaconEndpoint(t *testing.T) {
+	srv := newTestServer(t)
+	h := srv.Routes()
+	ctx := t.Context()
+
+	// Seed a visit row so UpdateDuration has something to update.
+	today := time.Now().UTC().Format("2006-01-02")
+	if err := srv.Store.RecordVisit(ctx, "/app/com.test.beacon", hashIP("10.0.0.1"), today); err != nil {
+		t.Fatalf("seed visit: %v", err)
+	}
+
+	// Valid beacon — should return 204.
+	w := do(t, h, http.MethodPost, "/beacon",
+		"page_key=/app/com.test.beacon&duration_ms=7500",
+		map[string]string{
+			"Content-Type": "application/x-www-form-urlencoded",
+			"X-Real-IP":    "10.0.0.1",
+		})
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("valid beacon: want 204, got %d", w.Code)
+	}
+
+	time.Sleep(50 * time.Millisecond)
+
+	since := time.Now().UTC().AddDate(0, 0, -1)
+	sum, err := srv.Store.GetAnalyticsSummary(ctx, since)
+	if err != nil {
+		t.Fatalf("GetAnalyticsSummary: %v", err)
+	}
+	if sum.AvgDurationMs != 7500 {
+		t.Errorf("avg duration after beacon: want 7500, got %d", sum.AvgDurationMs)
+	}
+
+	// Duration above 1 hour cap — should be ignored (still 204, no update).
+	w = do(t, h, http.MethodPost, "/beacon",
+		"page_key=/app/com.test.beacon&duration_ms=99999999",
+		map[string]string{
+			"Content-Type": "application/x-www-form-urlencoded",
+			"X-Real-IP":    "10.0.0.1",
+		})
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("over-cap beacon: want 204, got %d", w.Code)
+	}
+
+	// Missing page_key — 204 but no crash.
+	w = do(t, h, http.MethodPost, "/beacon",
+		"duration_ms=1000",
+		map[string]string{
+			"Content-Type": "application/x-www-form-urlencoded",
+			"X-Real-IP":    "10.0.0.1",
+		})
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("missing page_key beacon: want 204, got %d", w.Code)
+	}
+
+	// Negative duration — 204 but no crash.
+	w = do(t, h, http.MethodPost, "/beacon",
+		"page_key=/&duration_ms=-1",
+		map[string]string{
+			"Content-Type": "application/x-www-form-urlencoded",
+			"X-Real-IP":    "10.0.0.1",
+		})
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("negative duration beacon: want 204, got %d", w.Code)
 	}
 }

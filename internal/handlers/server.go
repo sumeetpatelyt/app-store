@@ -5,6 +5,8 @@ package handlers
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -158,7 +160,7 @@ func New(cfg Config) (*Server, error) {
 	if versionLimit <= 0 {
 		versionLimit = 3
 	}
-	return &Server{
+	srv := &Server{
 		Store:        st,
 		Files:        files,
 		Auth:         au,
@@ -171,7 +173,33 @@ func New(cfg Config) (*Server, error) {
 		Parse:        apkparse.Parse,
 		logger:       logger,
 		commentSeen:  make(map[string]time.Time),
-	}, nil
+	}
+
+	// Prune analytics rows older than 90 days on startup, then repeat daily.
+	go srv.runAnalyticsPrune()
+
+	return srv, nil
+}
+
+// runAnalyticsPrune deletes analytics rows older than 90 days. It runs once
+// immediately, then sleeps until the next UTC midnight and repeats daily.
+func (s *Server) runAnalyticsPrune() {
+	prune := func() {
+		cutoff := time.Now().UTC().AddDate(0, 0, -90)
+		n, err := s.Store.PruneAnalytics(context.Background(), cutoff)
+		if err != nil {
+			s.logger.Printf("analytics prune: %v", err)
+		} else if n > 0 {
+			s.logger.Printf("analytics prune: removed %d rows older than %s", n, cutoff.Format("2006-01-02"))
+		}
+	}
+	prune()
+	for {
+		now := time.Now().UTC()
+		next := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, time.UTC)
+		time.Sleep(time.Until(next))
+		prune()
+	}
 }
 
 // Close releases resources.
@@ -191,6 +219,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /manifest.json", s.handleManifest)
 	mux.HandleFunc("GET /robots.txt", s.handleRobots)
 	mux.HandleFunc("GET /sitemap.xml", s.handleSitemap)
+	mux.HandleFunc("POST /beacon", s.handleBeacon)
 
 	// Admin routes registered only on the secret /hattna prefix so /admin
 	// never leaks the secret login URL via a redirect.
@@ -220,7 +249,7 @@ func (s *Server) Routes() http.Handler {
 		s.logger.Printf("static assets unavailable: %v", err)
 	}
 
-	return requestLog(s.logger, mux)
+	return requestLog(s.logger, s.analyticsMiddleware(mux))
 }
 
 func requestLog(l *log.Logger, next http.Handler) http.Handler {
@@ -1113,4 +1142,129 @@ func (s *Server) handleSitemap(w http.ResponseWriter, r *http.Request) {
 		writeLoc(s.SiteURL + "/app/" + url.PathEscape(a.PackageName))
 	}
 	fmt.Fprintf(w, "</urlset>\n")
+}
+
+// ─── Analytics middleware & beacon ────────────────────────────────────────────
+
+// statusCapture wraps ResponseWriter to capture the HTTP status code written
+// by a handler, so the analytics middleware can inspect it after the fact.
+type statusCapture struct {
+	http.ResponseWriter
+	status int
+}
+
+func (sc *statusCapture) WriteHeader(code int) {
+	sc.status = code
+	sc.ResponseWriter.WriteHeader(code)
+}
+
+func (sc *statusCapture) Write(b []byte) (int, error) {
+	if sc.status == 0 {
+		sc.status = http.StatusOK
+	}
+	return sc.ResponseWriter.Write(b)
+}
+
+// analyticsPageKey derives the canonical page_key for a request path, or
+// returns "" if the request should not be tracked.
+//
+// Tracked page keys:
+//   - "/"              — home listing
+//   - "/app/<pkg>"     — app detail page
+//   - "/download"      — any APK download (version ID normalised away)
+//
+// Everything else (static assets, icons, admin, HTMX fragments, etc.) returns "".
+func analyticsPageKey(r *http.Request) string {
+	// Skip non-GET and HTMX fragment refreshes.
+	if r.Method != http.MethodGet {
+		return ""
+	}
+	if r.Header.Get("HX-Request") != "" {
+		return ""
+	}
+	p := r.URL.Path
+	switch {
+	case p == "/":
+		return "/"
+	case strings.HasPrefix(p, "/app/"):
+		pkg := strings.TrimPrefix(p, "/app/")
+		if pkg == "" {
+			return ""
+		}
+		return "/app/" + pkg
+	case strings.HasPrefix(p, "/download/"):
+		return "/download"
+	default:
+		return ""
+	}
+}
+
+// hashIP returns the hex-encoded SHA-256 of the visitor's IP address so the
+// raw IP is never stored in the analytics table.
+func hashIP(ip string) string {
+	h := sha256.Sum256([]byte(ip))
+	return hex.EncodeToString(h[:])
+}
+
+// analyticsMiddleware records a visit row for eligible page requests after the
+// inner handler has finished. The DB write happens in a goroutine so it never
+// adds latency to the response.
+func (s *Server) analyticsMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pageKey := analyticsPageKey(r)
+		if pageKey == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		sc := &statusCapture{ResponseWriter: w}
+		next.ServeHTTP(sc, r)
+		if sc.status != 0 && sc.status != http.StatusOK {
+			return
+		}
+		ip := clientIP(r)
+		ipHash := hashIP(ip)
+		date := time.Now().UTC().Format("2006-01-02")
+		go func() {
+			if err := s.Store.RecordVisit(context.Background(), pageKey, ipHash, date); err != nil {
+				s.logger.Printf("analytics record visit %s: %v", pageKey, err)
+			}
+		}()
+	})
+}
+
+// maxBeaconDuration caps the duration_ms a beacon may report to 1 hour.
+const maxBeaconDuration = int64(60 * 60 * 1000)
+
+// handleBeacon accepts time-on-page data sent by the client-side JS beacon.
+// It always responds 204 — the browser ignores the body for sendBeacon calls.
+//
+// Expected form fields:
+//
+//	page_key    — the canonical page key (must start with "/" and ≤ 128 chars)
+//	duration_ms — time the user spent on the page in milliseconds (1–3600000)
+func (s *Server) handleBeacon(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	pageKey := strings.TrimSpace(r.PostFormValue("page_key"))
+	if pageKey == "" || !strings.HasPrefix(pageKey, "/") || len(pageKey) > 128 {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	msStr := strings.TrimSpace(r.PostFormValue("duration_ms"))
+	ms, err := strconv.ParseInt(msStr, 10, 64)
+	if err != nil || ms < 1 || ms > maxBeaconDuration {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	ip := clientIP(r)
+	ipHash := hashIP(ip)
+	date := time.Now().UTC().Format("2006-01-02")
+	go func() {
+		if err := s.Store.UpdateDuration(context.Background(), pageKey, ipHash, date, ms); err != nil {
+			s.logger.Printf("analytics update duration %s: %v", pageKey, err)
+		}
+	}()
+	w.WriteHeader(http.StatusNoContent)
 }

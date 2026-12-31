@@ -112,6 +112,16 @@ CREATE TABLE IF NOT EXISTS comments (
 	created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_comments_app ON comments(app_id, id DESC);
+CREATE TABLE IF NOT EXISTS analytics (
+	id          INTEGER PRIMARY KEY AUTOINCREMENT,
+	page_key    TEXT    NOT NULL,
+	ip_hash     TEXT    NOT NULL,
+	date        TEXT    NOT NULL,
+	duration_ms INTEGER NOT NULL DEFAULT 0,
+	created_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_analytics_dedup ON analytics(page_key, ip_hash, date);
+CREATE INDEX IF NOT EXISTS idx_analytics_date ON analytics(date);
 `
 
 // Open opens (creating if needed) the SQLite database at path and applies migrations.
@@ -578,4 +588,152 @@ func (s *Store) DeleteComment(ctx context.Context, id int64) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+// ─── Analytics ────────────────────────────────────────────────────────────────
+
+// AnalyticsSummary holds aggregate metrics for the analytics panel.
+type AnalyticsSummary struct {
+	UniqueVisitors int64
+	TotalPageViews int64
+	AvgDurationMs  int64
+}
+
+// PageStat is one row in the top-pages breakdown.
+type PageStat struct {
+	PageKey       string
+	UniqueVisits  int64
+	AvgDurationMs int64
+}
+
+// AppStat combines analytics visit data with download counts for one app.
+type AppStat struct {
+	PackageName   string
+	Label         string
+	IconPath      string
+	UniqueVisits  int64
+	Downloads     int64
+	AvgDurationMs int64
+}
+
+// RecordVisit inserts a new analytics row for (pageKey, ipHash, date).
+// If a row already exists for that combination (same IP, same page, same day)
+// the INSERT is silently ignored — deduplication is enforced by the unique index.
+func (s *Store) RecordVisit(ctx context.Context, pageKey, ipHash, date string) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT OR IGNORE INTO analytics (page_key, ip_hash, date) VALUES (?, ?, ?)`,
+		pageKey, ipHash, date)
+	return err
+}
+
+// UpdateDuration sets the stored duration for a visit to the greater of the
+// current value and the supplied value. Only updates rows that already exist
+// (i.e. were created by RecordVisit) so a rogue beacon cannot insert rows.
+func (s *Store) UpdateDuration(ctx context.Context, pageKey, ipHash, date string, ms int64) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE analytics SET duration_ms = MAX(duration_ms, ?)
+		 WHERE page_key = ? AND ip_hash = ? AND date = ?`,
+		ms, pageKey, ipHash, date)
+	return err
+}
+
+// GetAnalyticsSummary returns aggregate metrics for all visits on or after since.
+func (s *Store) GetAnalyticsSummary(ctx context.Context, since time.Time) (AnalyticsSummary, error) {
+	sinceDate := since.UTC().Format("2006-01-02")
+	var sum AnalyticsSummary
+	err := s.db.QueryRowContext(ctx, `
+SELECT
+	COUNT(DISTINCT ip_hash)                              AS unique_visitors,
+	COUNT(*)                                             AS total_page_views,
+	COALESCE(AVG(CASE WHEN duration_ms > 0 THEN duration_ms END), 0) AS avg_duration_ms
+FROM analytics
+WHERE date >= ?`, sinceDate).Scan(&sum.UniqueVisitors, &sum.TotalPageViews, &sum.AvgDurationMs)
+	return sum, err
+}
+
+// GetTopPages returns the top `limit` pages by unique visitor count for visits
+// on or after since, ordered descending.
+func (s *Store) GetTopPages(ctx context.Context, since time.Time, limit int) ([]PageStat, error) {
+	sinceDate := since.UTC().Format("2006-01-02")
+	rows, err := s.db.QueryContext(ctx, `
+SELECT
+	page_key,
+	COUNT(DISTINCT ip_hash)                                       AS unique_visits,
+	COALESCE(AVG(CASE WHEN duration_ms > 0 THEN duration_ms END), 0) AS avg_duration_ms
+FROM analytics
+WHERE date >= ?
+GROUP BY page_key
+ORDER BY unique_visits DESC, page_key ASC
+LIMIT ?`, sinceDate, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PageStat
+	for rows.Next() {
+		var p PageStat
+		if err := rows.Scan(&p.PageKey, &p.UniqueVisits, &p.AvgDurationMs); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// GetAppAnalytics returns per-app visit and download stats for visits on or
+// after since. Only apps that have at least one visit or one download are
+// included.
+func (s *Store) GetAppAnalytics(ctx context.Context, since time.Time) ([]AppStat, error) {
+	sinceDate := since.UTC().Format("2006-01-02")
+	rows, err := s.db.QueryContext(ctx, `
+SELECT
+	a.package_name,
+	a.label,
+	a.icon_path,
+	COALESCE(v.unique_visits, 0)   AS unique_visits,
+	COALESCE(dl.downloads, 0)      AS downloads,
+	COALESCE(v.avg_duration_ms, 0) AS avg_duration_ms
+FROM apps a
+LEFT JOIN (
+	SELECT
+		SUBSTR(page_key, 6) AS package_name,
+		COUNT(DISTINCT ip_hash) AS unique_visits,
+		AVG(CASE WHEN duration_ms > 0 THEN duration_ms END) AS avg_duration_ms
+	FROM analytics
+	WHERE page_key LIKE '/app/%' AND date >= ?
+	GROUP BY page_key
+) v ON v.package_name = a.package_name
+LEFT JOIN (
+	SELECT ver.app_id, SUM(ver.downloads) AS downloads
+	FROM versions ver
+	GROUP BY ver.app_id
+) dl ON dl.app_id = a.id
+WHERE COALESCE(v.unique_visits, 0) > 0 OR COALESCE(dl.downloads, 0) > 0
+ORDER BY unique_visits DESC, downloads DESC, a.label ASC`, sinceDate)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AppStat
+	for rows.Next() {
+		var as AppStat
+		if err := rows.Scan(&as.PackageName, &as.Label, &as.IconPath,
+			&as.UniqueVisits, &as.Downloads, &as.AvgDurationMs); err != nil {
+			return nil, err
+		}
+		out = append(out, as)
+	}
+	return out, rows.Err()
+}
+
+// PruneAnalytics deletes all analytics rows with a date strictly before the
+// given cutoff time. Returns the number of rows removed.
+func (s *Store) PruneAnalytics(ctx context.Context, before time.Time) (int64, error) {
+	cutoff := before.UTC().Format("2006-01-02")
+	res, err := s.db.ExecContext(ctx, `DELETE FROM analytics WHERE date < ?`, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
 }
