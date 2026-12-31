@@ -229,6 +229,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST "+prefix+"/logout", s.handleLogout)
 	mux.HandleFunc("GET "+prefix, s.Auth.RequireAdmin(s.handleAdmin))
 	mux.HandleFunc("GET "+prefix+"/apps", s.Auth.RequireAdmin(s.handleAdminApps))
+	mux.HandleFunc("GET "+prefix+"/analytics", s.Auth.RequireAdmin(s.handleAnalytics))
 	mux.HandleFunc("POST "+prefix+"/upload", s.Auth.RequireAdmin(s.handleUpload))
 	mux.HandleFunc("POST "+prefix+"/app/{id}", s.Auth.RequireAdmin(s.handleUpdateApp))
 	mux.HandleFunc("POST "+prefix+"/app/{id}/icon", s.Auth.RequireAdmin(s.handleUploadIcon))
@@ -737,6 +738,37 @@ func (s *Server) handleAdminApps(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := templates.AdminDashboardBody(view).Render(r.Context(), w); err != nil {
 		s.logger.Printf("render admin apps: %v", err)
+	}
+}
+
+func (s *Server) handleAnalytics(w http.ResponseWriter, r *http.Request) {
+	since := time.Now().UTC().AddDate(0, 0, -30)
+	summary, err := s.Store.GetAnalyticsSummary(r.Context(), since)
+	if err != nil {
+		s.logger.Printf("analytics summary: %v", err)
+		renderErr(w, http.StatusInternalServerError, "analytics unavailable")
+		return
+	}
+	topPages, err := s.Store.GetTopPages(r.Context(), since, 10)
+	if err != nil {
+		s.logger.Printf("analytics top pages: %v", err)
+		renderErr(w, http.StatusInternalServerError, "analytics unavailable")
+		return
+	}
+	appStats, err := s.Store.GetAppAnalytics(r.Context(), since)
+	if err != nil {
+		s.logger.Printf("analytics app stats: %v", err)
+		renderErr(w, http.StatusInternalServerError, "analytics unavailable")
+		return
+	}
+	view := templates.AnalyticsView{
+		Summary:  summary,
+		TopPages: topPages,
+		AppStats: appStats,
+		Since:    since,
+	}
+	if err := templates.AnalyticsPage(view).Render(r.Context(), w); err != nil {
+		s.logger.Printf("render analytics: %v", err)
 	}
 }
 

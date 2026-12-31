@@ -631,3 +631,49 @@ func TestBeaconEndpoint(t *testing.T) {
 		t.Fatalf("negative duration beacon: want 204, got %d", w.Code)
 	}
 }
+
+func TestAnalyticsRouteAuthAndContent(t *testing.T) {
+	srv := newTestServer(t)
+	h := srv.Routes()
+	ctx := t.Context()
+
+	// Unauthenticated request must redirect to login.
+	w := do(t, h, http.MethodGet, "/hattna/analytics", "", nil)
+	if w.Code != http.StatusSeeOther {
+		t.Fatalf("unauthenticated /hattna/analytics: want 303, got %d", w.Code)
+	}
+
+	cookie := "kstore_admin=" + login(t, h)
+
+	// With no data yet, page must still render 200 with the expected headings.
+	w = do(t, h, http.MethodGet, "/hattna/analytics", "",
+		map[string]string{"Cookie": cookie})
+	if w.Code != 200 {
+		t.Fatalf("authenticated /hattna/analytics: want 200, got %d body=%s", w.Code, w.Body.String())
+	}
+	body := w.Body.String()
+	for _, want := range []string{"Analytics", "Unique Visitors", "Page Views", "Avg Time on Page", "Top Pages", "Apps"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("/hattna/analytics missing %q", want)
+		}
+	}
+
+	// Seed visit data and confirm it surfaces on the page.
+	appID, _ := srv.Store.UpsertApp(ctx, store.App{PackageName: "com.test.analytics", Label: "AnalyticsApp"})
+	_, _ = srv.Store.AddVersion(ctx, store.Version{AppID: appID, VersionCode: 1, VersionName: "1.0", FilePath: "com.test.analytics/1.apk"})
+
+	// Simulate a visit via the middleware by hitting the detail page.
+	do(t, h, http.MethodGet, "/app/com.test.analytics", "",
+		map[string]string{"X-Real-IP": "10.1.2.3"})
+
+	time.Sleep(50 * time.Millisecond)
+
+	w = do(t, h, http.MethodGet, "/hattna/analytics", "",
+		map[string]string{"Cookie": cookie})
+	if w.Code != 200 {
+		t.Fatalf("analytics after visit: want 200, got %d", w.Code)
+	}
+	if !strings.Contains(w.Body.String(), "/app/com.test.analytics") {
+		t.Error("analytics page should show the visited page key")
+	}
+}
