@@ -643,9 +643,9 @@ func (s *Store) GetAnalyticsSummary(ctx context.Context, since time.Time) (Analy
 	var sum AnalyticsSummary
 	err := s.db.QueryRowContext(ctx, `
 SELECT
-	COUNT(DISTINCT ip_hash)                              AS unique_visitors,
-	COUNT(*)                                             AS total_page_views,
-	COALESCE(AVG(CASE WHEN duration_ms > 0 THEN duration_ms END), 0) AS avg_duration_ms
+	COUNT(DISTINCT ip_hash)                                                        AS unique_visitors,
+	COUNT(*)                                                                       AS total_page_views,
+	CAST(COALESCE(AVG(CASE WHEN duration_ms > 0 THEN duration_ms END), 0) AS INTEGER) AS avg_duration_ms
 FROM analytics
 WHERE date >= ?`, sinceDate).Scan(&sum.UniqueVisitors, &sum.TotalPageViews, &sum.AvgDurationMs)
 	return sum, err
@@ -658,8 +658,8 @@ func (s *Store) GetTopPages(ctx context.Context, since time.Time, limit int) ([]
 	rows, err := s.db.QueryContext(ctx, `
 SELECT
 	page_key,
-	COUNT(DISTINCT ip_hash)                                       AS unique_visits,
-	COALESCE(AVG(CASE WHEN duration_ms > 0 THEN duration_ms END), 0) AS avg_duration_ms
+	COUNT(DISTINCT ip_hash)                                                           AS unique_visits,
+	CAST(COALESCE(AVG(CASE WHEN duration_ms > 0 THEN duration_ms END), 0) AS INTEGER) AS avg_duration_ms
 FROM analytics
 WHERE date >= ?
 GROUP BY page_key
@@ -698,7 +698,7 @@ LEFT JOIN (
 	SELECT
 		SUBSTR(page_key, 6) AS package_name,
 		COUNT(DISTINCT ip_hash) AS unique_visits,
-		AVG(CASE WHEN duration_ms > 0 THEN duration_ms END) AS avg_duration_ms
+		CAST(COALESCE(AVG(CASE WHEN duration_ms > 0 THEN duration_ms END), 0) AS INTEGER) AS avg_duration_ms
 	FROM analytics
 	WHERE page_key LIKE '/app/%' AND date >= ?
 	GROUP BY page_key
